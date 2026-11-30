@@ -94,13 +94,14 @@
       "enabled": false
     },
     {
-      "description": "Python itself (docker tag and CI version): a new minor/major only when every pinned dependency ships wheels for it. ctranslate2 has none for 3.15, so the Docker build would fail on the server while CI stays green (CI does not build the image). Bump by hand.",
+      "description": "Python itself (docker tag and CI version): a new minor/major only when every pinned dependency ships wheels for it. ctranslate2 has none for 3.15, so the Docker build would fail on the server while CI stays green (CI does not build the image). Bump by hand. \"pin\" too: the pin PR of 22 Nov turned the CI python-version 3.12 into 3.15 and the tests could not install onnxruntime.",
       "matchPackageNames": [
         "python"
       ],
       "matchUpdateTypes": [
         "major",
-        "minor"
+        "minor",
+        "pin"
       ],
       "enabled": false
     }
