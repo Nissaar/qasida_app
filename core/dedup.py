@@ -33,7 +33,8 @@ from django.db import connection, transaction
 from django.db.models import Q
 from django.db.models.functions import Greatest
 
-from .dedup_compare import Frequency, compare_works, fold, script_of
+from .dedup_compare import (Frequency, compare_works, fold, latin_part,
+                            opening_similarity)
 
 # How much of the opening to keep. Long enough that two poems sharing a
 # formulaic first line are still told apart, short enough that a source
@@ -41,17 +42,21 @@ from .dedup_compare import Frequency, compare_works, fold, script_of
 SIGNATURE_LENGTH = 240
 
 # Below this, two whole texts are merely drawing on the same devotional
-# vocabulary, which nearly everything here does. Chosen on real pairs: with
-# page furniture set aside (see dedup_compare.COMMON_IN), unrelated works scored
-# up to 0.16 and genuine copies 0.4 and over.
-FUZZY_THRESHOLD = 0.3
+# vocabulary, which nearly everything here does. Chosen on 42 real pairs read
+# by eye, with page furniture set aside and a minimum of shared text required
+# (see dedup_compare): every genuine copy scored 0.2 or more, and sampled
+# copies below 0.2 were still genuine, so it sits a little lower. Copies
+# differing mostly in Roman spelling are the ones near it. Related poems that
+# quote the same couplets can pass too, for an editor to rule on.
+FUZZY_THRESHOLD = 0.15
 
 # When two works share no alphabet to read in full, the openings alone have to
 # be this alike.
 OPENING_ONLY_THRESHOLD = 0.55
 
-# How alike two openings must be for the pair to be read in full. Looser than
-# the threshold on purpose: the opening only nominates, the whole text decides.
+# How alike two openings must be for the pair to be read in full. The opening
+# only nominates and the whole text decides, so this is not the threshold; but
+# lower than 0.4 the trigram index reads many times as much for every work.
 CANDIDATE_THRESHOLD = 0.4
 
 # Most pairs read in full for one work, closest openings first. A work whose
@@ -106,15 +111,13 @@ def build_roman_signature(*texts):
     The opening of the work's Roman-script text, wherever it is kept.
 
     Some sources store the Roman text as the lyrics and others as the
-    transliteration, so every text is looked at, not just the first. Empty for
-    a work with no Roman text. It nominates candidates alongside the main
-    signature: a Roman copy and an Urdu one share no letters, but the Urdu
+    transliteration, and a field can hold a Latin heading above an Arabic poem,
+    so the Latin words of every text are looked at and the fullest taken.
+    Empty for a work with no Roman text. It nominates candidates alongside the
+    main signature: a Roman copy and an Urdu one share no letters, but the Urdu
     one's transliteration reads like the Roman copy.
     """
-    for text in texts:
-        if script_of(text) == 'latin':
-            return fold(text)[:SIGNATURE_LENGTH]
-    return ''
+    return latin_part(*texts)[:SIGNATURE_LENGTH]
 
 
 def candidates_for(qasida, threshold=FUZZY_THRESHOLD, above_pk=None, frequency=None):
@@ -139,7 +142,7 @@ def candidates_for(qasida, threshold=FUZZY_THRESHOLD, above_pk=None, frequency=N
 
     if frequency is None:
         frequency = library_frequency()
-    loose = min(threshold, CANDIDATE_THRESHOLD)
+    loose = CANDIDATE_THRESHOLD
     roman = getattr(qasida, 'dedup_roman', '')
 
     with transaction.atomic():
@@ -258,9 +261,14 @@ def _rescore(links, threshold, frequency):
     rescored = withdrawn = 0
     for link in links:
         score = compare_works(link.first, link.second, frequency)
+        required = threshold
         if score is None:
-            continue
-        if score < threshold:
+            # Nothing in common to read in full, so the openings are all there
+            # is - held to the same stricter bar as when a pair is found.
+            score = min(round(opening_similarity(link.first.dedup_signature,
+                                                 link.second.dedup_signature), 2), 0.99)
+            required = max(threshold, OPENING_ONLY_THRESHOLD)
+        if score < required:
             link.delete()
             withdrawn += 1
         elif score != link.score:

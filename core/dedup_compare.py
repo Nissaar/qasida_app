@@ -62,8 +62,20 @@ FULL_SHARE = 0.3
 # a blog's "Jumu'a Mubaraka / By Shaykh ..." header, a site's footer, a
 # devotional formula everyone quotes. It says nothing about whether two works
 # are the same poem, and left in it makes unrelated short posts from one site
-# read as copies of each other. Higher than the number of copies one poem has.
-COMMON_IN = 25
+# read as copies of each other. Above the number of copies one poem usually
+# has (a poem copied more often than this matches only where texts are
+# identical).
+COMMON_IN = 10
+
+# Distinct runs two texts must share, once furniture is set aside, before the
+# fraction they share counts for anything. A handful of coincidences is not
+# evidence however short the texts are: on the pairs checked, unrelated posts
+# shared 0-6 runs and genuine copies at least 13.
+MIN_SHARED = 10
+
+# Identical text counts as an identical copy only if it is long enough to be a
+# poem: two posts whose Latin text is the same heading are not copies.
+IDENTICAL_MIN = 100
 
 # Counters are kept in a fixed table indexed by a hash of the gram, which holds
 # the whole library in a few megabytes.
@@ -92,15 +104,69 @@ def grams(folded):
     return {hash(squeezed[i:i + GRAM]) & MASK for i in range(len(squeezed) - GRAM + 1)}
 
 
+def split_scripts(folded):
+    """
+    Folded text divided into its Arabic-script words and its Latin words.
+
+    A field often holds both: a blog's English heading above an Arabic poem,
+    a title in Latin letters above the Urdu. Each alphabet is then compared
+    with the same alphabet of the other work, instead of the whole field being
+    called one script or the other.
+    """
+    arabic, latin = [], []
+    for word in folded.split():
+        a, l = len(ARABIC_RE.findall(word)), len(LATIN_RE.findall(word))
+        if a and a >= l:
+            arabic.append(word)
+        elif l:
+            latin.append(word)
+    return ' '.join(arabic), ' '.join(latin)
+
+
+# Fewer letters than this in an alphabet is a label, not a text to compare.
+MIN_LETTERS = 12
+
+
 def texts_by_script(work):
-    """The work's folded texts, one per alphabet, whichever field holds them."""
+    """
+    The work's folded text in each alphabet, from whichever field holds most of it.
+
+    Some sources keep the Roman text as the lyrics and others as the
+    transliteration, so no field is assumed to be one alphabet.
+    """
     found = {}
     for field in ('lyrics', 'transliteration'):
-        text = getattr(work, field) or ''
-        script = script_of(text)
-        if script and script not in found:
-            found[script] = fold(text)
+        folded = fold(getattr(work, field) or '')
+        if not folded:
+            continue
+        for script, part in zip(('arabic', 'latin'), split_scripts(folded)):
+            if len(part.replace(' ', '')) >= MIN_LETTERS and len(part) > len(found.get(script, '')):
+                found[script] = part
     return found
+
+
+def latin_part(*texts):
+    """The Latin-script words of the field that holds the most of them."""
+    best = ''
+    for text in texts:
+        part = split_scripts(fold(text))[1]
+        if len(part) > len(best):
+            best = part
+    return best if len(best.replace(' ', '')) >= MIN_LETTERS else ''
+
+
+def _trigrams(text):
+    found = set()
+    for word in text.split():
+        padded = f'  {word} '
+        found.update(padded[i:i + 3] for i in range(len(padded) - 2))
+    return found
+
+
+def opening_similarity(first, second):
+    """Trigram similarity of two folded openings, as the database measures it."""
+    a, b = _trigrams(first), _trigrams(second)
+    return len(a & b) / len(a | b) if a and b else 0.0
 
 
 class Frequency:
@@ -150,16 +216,22 @@ def body_similarity(first, second, frequency=None):
 
 
 def _similarity(first_folded, second_folded, frequency):
-    if first_folded.split() == second_folded.split():
-        return 1.0
+    identical = first_folded.split() == second_folded.split()
     a, b = grams(first_folded), grams(second_folded)
+    if identical and (frequency is None or len(a) >= IDENTICAL_MIN):
+        return 1.0
     share = min(len(a), len(b)) / max(len(a), len(b))
     if frequency is not None:
         a = {gram for gram in a if not frequency.common(gram)}
         b = {gram for gram in b if not frequency.common(gram)}
         if not a or not b:
             return 0.0
-    held = len(a & b) / min(len(a), len(b))
+    shared = len(a & b)
+    if shared < MIN_SHARED:
+        return 0.0
+    if identical:
+        return 1.0
+    held = shared / min(len(a), len(b))
     score = held * min(1.0, share / FULL_SHARE)
     # Floor to whole percent, and never 100: the review screen shows percent.
     return min(math.floor(score * 100) / 100, 0.99)

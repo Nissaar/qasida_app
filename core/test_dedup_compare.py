@@ -3,7 +3,7 @@
 import unittest
 from types import SimpleNamespace
 
-from core.dedup_compare import (COMMON_IN, Frequency, body_similarity, compare_works, fold,
+from core.dedup_compare import (COMMON_IN, Frequency, MIN_SHARED, latin_part, split_scripts, body_similarity, compare_works, fold,
                                 script_of)
 
 FORMULA = 'يا نبي سلام عليك يا رسول سلام عليك يا حبيب سلام عليك '
@@ -139,3 +139,44 @@ class FrequencyTest(unittest.TestCase):
         library = self.library()
         twin = work(lyrics=library[0].lyrics)
         self.assertEqual(compare_works(library[0], twin, Frequency.of(library)), 1.0)
+
+
+class MixedScriptTest(unittest.TestCase):
+    """A field holding a Latin heading above an Arabic poem is both alphabets."""
+
+    POEM = ' '.join(words(40, 9))
+
+    def test_a_field_is_divided_by_alphabet(self):
+        arabic, latin = split_scripts(fold('Praising the Best of mankind by the Shaykh\n' + self.POEM))
+        self.assertIn('praising', latin)
+        self.assertNotIn('praising', arabic)
+        self.assertEqual(arabic, fold(self.POEM))
+
+    def test_the_poem_meets_its_copy_whatever_the_heading_says(self):
+        with_heading = work(lyrics='My Spiritual Journey, a poem written for the Shaykh in 2017\n' + self.POEM)
+        plain = work(lyrics=self.POEM)
+        self.assertGreater(compare_works(with_heading, plain), 0.9)
+
+    def test_the_roman_opening_ignores_a_heading_over_an_arabic_poem(self):
+        self.assertEqual(latin_part('Heading in Latin letters only\n' + self.POEM, ''),
+                         'heading in latin letters only')
+        self.assertEqual(latin_part(self.POEM), '')
+
+    def test_a_few_coincidental_runs_are_not_evidence(self):
+        shared = ' '.join(words(3, 1))
+        a = work(lyrics=shared + ' ' + ' '.join(words(30, 5)))
+        b = work(lyrics=shared + ' ' + ' '.join(words(30, 17)))
+        self.assertLess(len(fold(shared).replace(' ', '')), MIN_SHARED + 6)
+        self.assertEqual(compare_works(a, b), 0.0)
+
+
+class IdenticalFragmentTest(unittest.TestCase):
+    def test_posts_whose_text_is_the_same_heading_are_not_copies(self):
+        heading = 'Jumu a Mubaraka By Shaykh Muhammad al Yaqoubi'
+        library = [work(lyrics=heading + ' ' + ' '.join(words(8, 3 + n))) for n in range(COMMON_IN + 2)]
+        score = compare_works(library[0], library[1], Frequency.of(library))
+        self.assertEqual(score, 0.0)
+
+    def test_a_whole_poem_held_twice_is_an_identical_copy(self):
+        poem = ' '.join(words(60, 4))
+        self.assertEqual(compare_works(work(lyrics=poem), work(lyrics=poem), Frequency.of([work(lyrics=poem)])), 1.0)
