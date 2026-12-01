@@ -49,7 +49,8 @@ class Command(BaseCommand):
             # The same builders save() uses, so the backfill cannot drop a
             # field that search or duplicate detection has come to rely on.
             stale = (qasida.build_search_text() != qasida.search_text
-                     or qasida.build_dedup_signature() != qasida.dedup_signature)
+                     or qasida.build_dedup_signature() != qasida.dedup_signature
+                     or qasida.build_dedup_roman() != qasida.dedup_roman)
             if stale or fields:
                 batch.append((qasida, fields))
                 refreshed += 1

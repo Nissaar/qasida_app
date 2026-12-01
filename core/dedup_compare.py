@@ -33,12 +33,6 @@ SCRIPT_FOLDING = str.maketrans({
 DIGITS_RE = re.compile(r'\d+')
 WHITESPACE_RE = re.compile(r'\s+')
 
-# Words per shingle. Three is long enough that the stock devotional phrases
-# every poem uses do not match on their own, short enough that one variant
-# spelling costs only three shingles.
-SHINGLE = 3
-
-
 def fold(text):
     """`text` reduced to the form two copies of one poem agree on."""
     text = normalize(text)
@@ -53,45 +47,84 @@ def fold(text):
     return WHITESPACE_RE.sub(' ', text).strip()
 
 
-def shingles(words):
-    """The set of runs of SHINGLE consecutive words (all of them, if fewer)."""
-    if len(words) <= SHINGLE:
-        return {tuple(words)} if words else set()
-    return {tuple(words[i:i + SHINGLE]) for i in range(len(words) - SHINGLE + 1)}
+# Characters per gram. Compared with spaces removed: two sites split Urdu
+# compounds differently (کم لی / کملی), and a space that moves must not change
+# the score. Four is long enough that the stock devotional phrases do not match
+# on their own, short enough that a variant spelling costs only a few grams.
+GRAM = 4
+
+# A copy holding at least this share of the longer one's text is read as a
+# whole copy; a shorter one counts for proportionally less, so a fragment that
+# merely sits inside a very long page does not read as the same work.
+FULL_SHARE = 0.3
+
+ARABIC_RE = re.compile(r'[؀-ۿݐ-ݿ]')
+LATIN_RE = re.compile(r'[a-z]')
+
+
+def script_of(text):
+    """'arabic' or 'latin' by which letters dominate a text, or None if neither."""
+    folded = fold(text)
+    arabic = len(ARABIC_RE.findall(folded))
+    latin = len(LATIN_RE.findall(folded))
+    if not arabic and not latin:
+        return None
+    return 'arabic' if arabic >= latin else 'latin'
+
+
+def grams(folded):
+    """The set of runs of GRAM characters in already-folded text, spaces removed."""
+    squeezed = folded.replace(' ', '')
+    if len(squeezed) <= GRAM:
+        return {squeezed} if squeezed else set()
+    return {squeezed[i:i + GRAM] for i in range(len(squeezed) - GRAM + 1)}
 
 
 def body_similarity(first, second):
     """
     How alike two whole texts are, 0 to 1, or None if either is empty.
 
-    Overlap of word-shingles over their union, so an extra stanza lowers the
-    figure a little and a different poem behind the same opening lowers it a
-    lot. A figure of exactly 1 is only given to texts that read identically
-    once folded: a near miss is never rounded up to look certain.
+    How much of the shorter text the longer one holds, so a fuller copy of a
+    poem still reads as the same poem, and a different poem behind the same
+    opening reads as low. A copy holding under FULL_SHARE of the longer text
+    counts for proportionally less. A figure of exactly 1 is only given to
+    texts that read identically once folded: a near miss is never rounded up
+    to look certain.
     """
-    first_words = fold(first).split()
-    second_words = fold(second).split()
-    if not first_words or not second_words:
+    first_folded, second_folded = fold(first), fold(second)
+    if not first_folded or not second_folded:
         return None
-    if first_words == second_words:
+    if first_folded.split() == second_folded.split():
         return 1.0
-    a, b = shingles(first_words), shingles(second_words)
-    score = len(a & b) / len(a | b)
+    a, b = grams(first_folded), grams(second_folded)
+    held = len(a & b) / min(len(a), len(b))
+    share = min(len(a), len(b)) / max(len(a), len(b))
+    score = held * min(1.0, share / FULL_SHARE)
     # Floor to whole percent, and never 100: the review screen shows percent.
     return min(math.floor(score * 100) / 100, 0.99)
 
 
 def compare_works(first, second):
     """
-    Similarity of two works, taken from the text both of them have.
+    Similarity of two works, from the texts they hold in the same script.
 
-    The original script is compared with the original script and a
-    transliteration with a transliteration; a work with only one cannot be
-    compared with the other's different alphabet. Returns None when they share
-    no kind of text, leaving the caller to fall back on the openings.
+    Each work's original and transliteration are compared with the other's
+    that are written in the same alphabet, whichever field a source put them
+    in: some sites store a Roman text as the lyrics, which must still meet
+    another copy's transliteration. The best pairing counts. Returns None when
+    they share no alphabet, leaving the caller to fall back on the openings.
     """
-    for field in ('lyrics', 'transliteration'):
-        score = body_similarity(getattr(first, field), getattr(second, field))
-        if score is not None:
-            return score
-    return None
+    def texts(work):
+        found = {}
+        for field in ('lyrics', 'transliteration'):
+            text = getattr(work, field) or ''
+            script = script_of(text)
+            if script and script not in found:
+                found[script] = text
+        return found
+
+    first_texts, second_texts = texts(first), texts(second)
+    scores = [body_similarity(first_texts[script], second_texts[script])
+              for script in first_texts.keys() & second_texts.keys()]
+    scores = [score for score in scores if score is not None]
+    return max(scores) if scores else None

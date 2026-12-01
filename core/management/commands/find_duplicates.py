@@ -38,14 +38,15 @@ class Command(BaseCommand):
             self.stdout.write('Rebuilding signatures...')
             rebuilt = 0
             for work in Qasida.objects.only(
-                    'id', 'lyrics', 'transliteration').iterator():
+                    'id', 'lyrics', 'transliteration',
+                    'dedup_signature', 'dedup_roman').iterator():
                 signature = dedup.build_signature(work.lyrics, work.transliteration)
-                if signature != work.dedup_signature:
-                    work.dedup_signature = signature
-                    # update_fields, so this does not rewrite the whole row or
+                roman = dedup.build_roman_signature(work.lyrics, work.transliteration)
+                if signature != work.dedup_signature or roman != work.dedup_roman:
+                    # update(), so this does not rewrite the whole row or
                     # disturb anything an editor has changed meanwhile.
                     Qasida.objects.filter(pk=work.pk).update(
-                        dedup_signature=signature)
+                        dedup_signature=signature, dedup_roman=roman)
                     rebuilt += 1
             self.stdout.write(f'  {rebuilt} signatures changed.')
 
