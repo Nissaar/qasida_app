@@ -1,0 +1,23 @@
+{% extends "admin/qasida_change_list.html" %}
+{% load i18n %}
+{% comment %}
+The Duplicate links list, with a Refresh button beside it.
+
+Reads every waiting pair in full again, leaves out copies that are hidden or
+rejected, and searches the library afresh. It posts, because it changes the
+queue; rulings already made are never touched. Named explicitly by
+DuplicateLinkAdmin, since LibraryAdmin sets change_list_template for every list.
+{% endcomment %}
+
+{% block object-tools-items %}
+<li>
+    <form method="post" action="{% url 'admin:core_duplicatelink_refresh' %}" class="q-refresh-form">
+        {% csrf_token %}
+        <button type="submit" class="q-tool-btn"
+                title="{% translate 'Read the waiting pairs again, leave out hidden copies and look for new duplicates. Your rulings are not touched.' %}">
+            {% translate 'Refresh duplicates' %}
+        </button>
+    </form>
+</li>
+{{ block.super }}
+{% endblock %}

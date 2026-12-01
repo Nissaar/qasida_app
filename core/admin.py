@@ -1,3 +1,5 @@
+import logging
+
 from django.contrib import admin, messages as django_messages
 from django.contrib.auth import get_user_model
 from django.contrib.auth.admin import UserAdmin as DjangoUserAdmin
@@ -24,6 +26,9 @@ admin.site.index_title = "Library administration"
 from .models import (DeletedSource, Collection, ContactMessage, Contribution, Dedication,
                      DuplicateLink, Tag, Poet, Qasida, QasidaImage,
                      QasidaMedia, ReaderProfile, Suggestion, SourceWebsite)
+
+logger = logging.getLogger(__name__)
+
 
 class LibraryAdmin(admin.ModelAdmin):
     """
@@ -511,6 +516,8 @@ class DuplicateLinkAdmin(LibraryAdmin):
 
     list_display = ('compare', 'likeness', 'one_copy', 'the_other', 'matched_on',
                     'state', 'created_at')
+    # LibraryAdmin's list, with a Refresh button beside it.
+    change_list_template = 'admin/core/duplicatelink/change_list.html'
     # The titles open each work on its own; the Compare button, and the
     # likeness beside it, open the pair.
     list_display_links = ('likeness',)
@@ -533,6 +540,35 @@ class DuplicateLinkAdmin(LibraryAdmin):
          {'fields': ('score', 'matched_on', 'created_at', 'reviewed_at'),
           'classes': ('collapse',)}),
     )
+
+    def get_urls(self):
+        return [
+            path('refresh/', self.admin_site.admin_view(self.refresh_view),
+                 name='core_duplicatelink_refresh'),
+        ] + super().get_urls()
+
+    def refresh_view(self, request):
+        """
+        Correct the waiting queue and look through the library again.
+
+        Queued for the worker, since it reads every work in full: the editor
+        is not held on a page for it. Rulings already made are never touched.
+        """
+        from .tasks import refresh_duplicates
+
+        if request.method != 'POST':
+            return HttpResponseNotAllowed(['POST'])
+        if not self.has_change_permission(request):
+            raise PermissionDenied
+        refresh_duplicates.delay()
+        self.message_user(
+            request,
+            'Refreshing the duplicates in the background: waiting pairs are read '
+            'again in full, copies that are hidden or rejected are left out, and '
+            'the library is searched afresh. Your rulings are not touched. '
+            'Reload this list in a minute or two.',
+            django_messages.SUCCESS)
+        return redirect('admin:core_duplicatelink_changelist')
 
     def get_queryset(self, request):
         # Four related rows are read for every line of this list, so they are
@@ -607,6 +643,7 @@ class DuplicateLinkAdmin(LibraryAdmin):
             elif kept.review_state != Qasida.REVIEW_APPROVED:
                 message += (f' “{kept}” is not on the site yet - it is '
                             f'{kept.get_review_state_display().lower()}.')
+            message += self._refreshed(kept)
         elif ruling == 'keep-both':
             obj.keep_both(note=note)
             message = (f'Kept both as different works. Their addresses already '
@@ -614,7 +651,37 @@ class DuplicateLinkAdmin(LibraryAdmin):
         else:
             obj.reopen()
             message = 'Ruling undone: both copies are back as they were before it, and the pair is waiting for a ruling.'
+            message += self._refreshed(obj.first, obj.second)
         request._q_ruling_message = message
+
+    @staticmethod
+    def _refreshed(*works):
+        """
+        Bring the other pairs up to date after a ruling, and say what changed.
+
+        Keeping one of several copies hides the rest, so the pairs that still
+        name a hidden copy go, and the one kept is read again against what
+        remains. The ruling is already saved: a failure here must not undo it.
+        """
+        from . import dedup
+
+        rescored = withdrawn = filed = 0
+        try:
+            for work in works:
+                one, two, three = dedup.refresh_work(work)
+                rescored, withdrawn, filed = rescored + one, withdrawn + two, filed + three
+        except Exception:
+            logger.exception('Refreshing duplicates after a ruling failed')
+            return ' The other pairs could not be refreshed just now; use Refresh on the list.'
+        parts = []
+        if withdrawn:
+            parts.append(f'{withdrawn} waiting pair{"s" if withdrawn != 1 else ""} '
+                         f'dropped (no longer a copy that exists or alike enough)')
+        if filed:
+            parts.append(f'{filed} new pair{"s" if filed != 1 else ""} found')
+        if rescored:
+            parts.append(f'{rescored} re-scored')
+        return f' Other pairs refreshed: {", ".join(parts)}.' if parts else ' No other pair changed.'
 
     def response_change(self, request, obj):
         """After a ruling, straight on to the next pair waiting for one."""

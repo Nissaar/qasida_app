@@ -838,7 +838,8 @@ a.deletelink:hover { color: var(--q-danger); }
     padding: 0;
 }
 .object-tools li { margin: 0; list-style: none; }
-.object-tools a {
+.object-tools a,
+.object-tools .q-tool-btn {
     background: var(--q-surface);
     border: 1px solid var(--q-line);
     color: var(--q-ink);
@@ -850,6 +851,8 @@ a.deletelink:hover { color: var(--q-danger); }
     text-transform: none;
     box-shadow: var(--q-shadow);
 }
+.object-tools .q-tool-btn { cursor: pointer; font-family: inherit; line-height: inherit; }
+.object-tools .q-tool-btn:hover,
 .object-tools a:hover { border-color: var(--q-faint); background: var(--q-surface-2); }
 .object-tools a.addlink {
     background: var(--q-accent);

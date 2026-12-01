@@ -4128,6 +4128,81 @@ class DuplicateRulingTest(TestCase):
         self.assertContains(self.client.get(url), 'Undo this ruling')
 
 
+class DuplicateRefreshTest(TestCase):
+    """Keeping one of several copies, and the Refresh button."""
+
+    TEXT = 'مولاي صل وسلم دائما ابدا على حبيبك خير الخلق كلهم ' * 4
+
+    def setUp(self):
+        from . import dedup
+        self.editor = User.objects.create_user('editor', 'e@example.com', GOOD_PASSWORD,
+                                               is_staff=True, is_superuser=True)
+        self.copies = [make_qasida(title=f'Copy {n}', lyrics=self.TEXT + ' ' * n + 'زيادة' * (n % 2))
+                       for n in range(5)]
+        dedup.scan()
+
+    def test_five_copies_make_ten_pairs(self):
+        from .models import DuplicateLink
+        self.assertEqual(DuplicateLink.objects.count(), 10)
+
+    def test_keeping_one_drops_the_pairs_that_name_a_hidden_copy(self):
+        from .models import DuplicateLink
+        first, second = self.copies[0], self.copies[1]
+        link = DuplicateLink.objects.get(first=first, second=second)
+        self.client.force_login(self.editor)
+        self.client.post(reverse('admin:core_duplicatelink_change', args=[link.pk]),
+                         {'note': '', '_ruling': 'keep-first'})
+        second.refresh_from_db()
+        self.assertEqual(second.replaced_by, first)
+        waiting = DuplicateLink.objects.filter(state=DuplicateLink.STATE_PENDING)
+        # Nothing still waiting names the hidden copy; the other four copies are
+        # still compared with each other and with the one kept.
+        self.assertFalse(waiting.filter(first=second).exists())
+        self.assertFalse(waiting.filter(second=second).exists())
+        self.assertEqual(waiting.count(), 6)
+        self.assertEqual(DuplicateLink.objects.get(pk=link.pk).state,
+                         DuplicateLink.STATE_DUPLICATE)
+
+    def test_a_hidden_copy_is_not_offered_a_partner_again(self):
+        from . import dedup
+        from .models import DuplicateLink
+        link = DuplicateLink.objects.get(first=self.copies[0], second=self.copies[1])
+        link.keep(self.copies[0])
+        dedup.withdraw_hidden()
+        self.assertEqual(dedup.scan(), 0)
+        self.assertFalse(DuplicateLink.objects.filter(
+            state=DuplicateLink.STATE_PENDING, second=self.copies[1]).exists())
+
+    def test_the_refresh_button_queues_the_refresh_and_touches_no_ruling(self):
+        from unittest import mock
+        from .models import DuplicateLink
+        link = DuplicateLink.objects.get(first=self.copies[0], second=self.copies[1])
+        link.keep_both()
+        self.client.force_login(self.editor)
+        page = self.client.get(reverse('admin:core_duplicatelink_changelist'))
+        self.assertContains(page, reverse('admin:core_duplicatelink_refresh'))
+        with mock.patch('core.tasks.refresh_duplicates.delay') as queued:
+            response = self.client.post(reverse('admin:core_duplicatelink_refresh'))
+        self.assertRedirects(response, reverse('admin:core_duplicatelink_changelist'))
+        queued.assert_called_once_with()
+        link.refresh_from_db()
+        self.assertEqual(link.state, DuplicateLink.STATE_DISTINCT)
+
+    def test_refreshing_is_post_only(self):
+        self.client.force_login(self.editor)
+        self.assertEqual(
+            self.client.get(reverse('admin:core_duplicatelink_refresh')).status_code, 405)
+
+    def test_refreshing_keeps_every_ruling(self):
+        from . import dedup
+        from .models import DuplicateLink
+        link = DuplicateLink.objects.get(first=self.copies[2], second=self.copies[3])
+        link.keep_both()
+        dedup.refresh()
+        link.refresh_from_db()
+        self.assertEqual(link.state, DuplicateLink.STATE_DISTINCT)
+
+
 class QasidaEditFormTest(TestCase):
     """The admin's qasida form: sections, and tags added from it."""
 

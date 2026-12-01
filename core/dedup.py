@@ -28,6 +28,7 @@ Two stages:
 
 from django.contrib.postgres.search import TrigramSimilarity
 from django.db import connection, transaction
+from django.db.models import Q
 
 from .dedup_compare import compare_works, fold
 
@@ -88,6 +89,8 @@ def candidates_for(qasida, threshold=FUZZY_THRESHOLD, above_pk=None):
     others = (Qasida.objects
               .exclude(pk=qasida.pk)
               .exclude(dedup_signature='')
+              .exclude(replaced_by__isnull=False)
+              .exclude(review_state=Qasida.REVIEW_REJECTED)
               .filter(dedup_signature__trigram_similar=signature)
               .annotate(score=TrigramSimilarity('dedup_signature', signature))
               .filter(score__gte=loose)
@@ -147,23 +150,37 @@ def record_duplicates(qasida, threshold=FUZZY_THRESHOLD, above_pk=None):
     return created_count
 
 
-def recheck_pending(threshold=FUZZY_THRESHOLD):
-    """
-    Read every pair still waiting on a ruling in full, and correct the queue.
+def _out_of_play():
+    """Pairs with a copy that is no longer on offer: hidden by a ruling, or rejected."""
+    from .models import Qasida
 
-    Pairs filed before the whole text was compared carry a score taken from
-    the opening alone, so a pair of different poems on one formula reads 100%.
-    Each waiting pair is scored again; one that no longer looks like a
-    duplicate is withdrawn, since nobody has ruled on it and a later scan
-    files it again if the text ever says otherwise. A pair an editor has
-    ruled on is never touched. Returns (rescored, withdrawn).
+    return (Q(first__replaced_by__isnull=False) | Q(second__replaced_by__isnull=False)
+            | Q(first__review_state=Qasida.REVIEW_REJECTED)
+            | Q(second__review_state=Qasida.REVIEW_REJECTED))
+
+
+def withdraw_hidden():
+    """
+    Drop waiting pairs that involve a copy which is hidden or rejected.
+
+    Once an editor keeps one of five copies, the other four are hidden, and
+    every waiting pair that still names one of them is a question about
+    something that no longer exists. Pairs already ruled on are history and
+    stay. Returns how many were withdrawn.
     """
     from .models import DuplicateLink
 
+    stale = DuplicateLink.objects.filter(
+        state=DuplicateLink.STATE_PENDING).filter(_out_of_play())
+    count = stale.count()
+    stale.delete()
+    return count
+
+
+def _rescore(links, threshold):
+    """Read each waiting pair in full. Returns (rescored, withdrawn)."""
     rescored = withdrawn = 0
-    waiting = (DuplicateLink.objects.filter(state=DuplicateLink.STATE_PENDING)
-               .select_related('first', 'second'))
-    for link in waiting.iterator():
+    for link in links:
         score = compare_works(link.first, link.second)
         if score is None:
             continue
@@ -177,6 +194,58 @@ def recheck_pending(threshold=FUZZY_THRESHOLD):
     return rescored, withdrawn
 
 
+def recheck_pending(threshold=FUZZY_THRESHOLD):
+    """
+    Read every pair still waiting on a ruling in full, and correct the queue.
+
+    Pairs filed before the whole text was compared carry a score taken from
+    the opening alone, so a pair of different poems on one formula reads 100%.
+    Each waiting pair is scored again; one that no longer looks like a
+    duplicate is withdrawn, since nobody has ruled on it and a later scan
+    files it again if the text ever says otherwise. So is one naming a copy
+    that has since been hidden. A pair an editor has ruled on is never
+    touched. Returns (rescored, withdrawn).
+    """
+    from .models import DuplicateLink
+
+    withdrawn = withdraw_hidden()
+    waiting = (DuplicateLink.objects.filter(state=DuplicateLink.STATE_PENDING)
+               .select_related('first', 'second'))
+    rescored, dropped = _rescore(waiting.iterator(), threshold)
+    return rescored, withdrawn + dropped
+
+
+def refresh_work(work, threshold=FUZZY_THRESHOLD):
+    """
+    Bring one work's pairs up to date with what exists now.
+
+    Used right after a ruling: the copies it hid are no longer in play, so
+    pairs naming them go, this work's remaining pairs are read again, and it
+    is compared with everything still on offer, which may turn up a copy that
+    was only ever similar to the one just hidden. Cheap enough to run while
+    the editor waits. Returns (rescored, withdrawn, filed).
+    """
+    from .models import DuplicateLink
+
+    withdrawn = withdraw_hidden()
+    mine = (DuplicateLink.objects.filter(state=DuplicateLink.STATE_PENDING)
+            .filter(Q(first=work) | Q(second=work)).select_related('first', 'second'))
+    rescored, dropped = _rescore(list(mine), threshold)
+    filed = record_duplicates(work, threshold)
+    return rescored, withdrawn + dropped, filed
+
+
+def refresh(threshold=FUZZY_THRESHOLD):
+    """
+    The whole library again: the waiting queue corrected, then a fresh scan.
+
+    Only what exists is compared (hidden and rejected copies are left out),
+    and no ruling is touched. Returns (rescored, withdrawn, filed).
+    """
+    rescored, withdrawn = recheck_pending(threshold)
+    return rescored, withdrawn, scan(threshold=threshold)
+
+
 def scan(queryset=None, threshold=FUZZY_THRESHOLD):
     """Look for duplicates across a set of works. Returns links created."""
     from .models import Qasida
@@ -187,6 +256,9 @@ def scan(queryset=None, threshold=FUZZY_THRESHOLD):
     whole_library = queryset is None
     if whole_library:
         queryset = Qasida.objects.all()
+    # A copy an editor has hidden, or rejected, is not offered a partner.
+    queryset = (queryset.exclude(replaced_by__isnull=False)
+                .exclude(review_state=Qasida.REVIEW_REJECTED))
     created_count = 0
     works = queryset.exclude(dedup_signature='').only(
         'pk', 'dedup_signature', 'lyrics', 'transliteration')
