@@ -1658,6 +1658,21 @@ def scrape_multiscript(website, limit=None):
           f"{stats['bad_url']} with an unusable URL, {stats['errors']} errors.")
 
 
+@shared_task(time_limit=30 * 60)
+def refresh_duplicates():
+    """
+    The Refresh button on the Duplicate links list: correct the waiting queue
+    and look through the library again. Rulings are never touched.
+    """
+    from .dedup import refresh
+
+    rescored, withdrawn, filed = refresh()
+    result = (f"Duplicates refreshed: {rescored} waiting pair(s) rescored, "
+              f"{withdrawn} withdrawn, {filed} new filed.")
+    print(result)
+    return result
+
+
 @shared_task
 def enrich_qasida(qasida_id, overwrite=False):
     """
