@@ -73,6 +73,10 @@ COMMON_IN = 10
 # shared 0-6 runs and genuine copies at least 13.
 MIN_SHARED = 10
 
+# Identical text counts as an identical copy only if it is long enough to be a
+# poem: two posts whose Latin text is the same heading are not copies.
+IDENTICAL_MIN = 100
+
 # Counters are kept in a fixed table indexed by a hash of the gram, which holds
 # the whole library in a few megabytes.
 BUCKETS = 1 << 22
@@ -212,9 +216,10 @@ def body_similarity(first, second, frequency=None):
 
 
 def _similarity(first_folded, second_folded, frequency):
-    if first_folded.split() == second_folded.split():
-        return 1.0
+    identical = first_folded.split() == second_folded.split()
     a, b = grams(first_folded), grams(second_folded)
+    if identical and (frequency is None or len(a) >= IDENTICAL_MIN):
+        return 1.0
     share = min(len(a), len(b)) / max(len(a), len(b))
     if frequency is not None:
         a = {gram for gram in a if not frequency.common(gram)}
@@ -224,6 +229,8 @@ def _similarity(first_folded, second_folded, frequency):
     shared = len(a & b)
     if shared < MIN_SHARED:
         return 0.0
+    if identical:
+        return 1.0
     held = shared / min(len(a), len(b))
     score = held * min(1.0, share / FULL_SHARE)
     # Floor to whole percent, and never 100: the review screen shows percent.
