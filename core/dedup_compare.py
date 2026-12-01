@@ -17,6 +17,7 @@ Persian letter forms, Latin accents on a transliteration, verse numbers.
 import math
 import re
 import unicodedata
+from array import array
 
 from .search import normalize
 
@@ -49,14 +50,25 @@ def fold(text):
 
 # Characters per gram. Compared with spaces removed: two sites split Urdu
 # compounds differently (کم لی / کملی), and a space that moves must not change
-# the score. Four is long enough that the stock devotional phrases do not match
-# on their own, short enough that a variant spelling costs only a few grams.
-GRAM = 4
+# the score.
+GRAM = 6
 
 # A copy holding at least this share of the longer one's text is read as a
 # whole copy; a shorter one counts for proportionally less, so a fragment that
 # merely sits inside a very long page does not read as the same work.
 FULL_SHARE = 0.3
+
+# A run of text found in this many works or more is furniture, not the poem:
+# a blog's "Jumu'a Mubaraka / By Shaykh ..." header, a site's footer, a
+# devotional formula everyone quotes. It says nothing about whether two works
+# are the same poem, and left in it makes unrelated short posts from one site
+# read as copies of each other. Higher than the number of copies one poem has.
+COMMON_IN = 25
+
+# Counters are kept in a fixed table indexed by a hash of the gram, which holds
+# the whole library in a few megabytes.
+BUCKETS = 1 << 22
+MASK = BUCKETS - 1
 
 ARABIC_RE = re.compile(r'[؀-ۿݐ-ݿ]')
 LATIN_RE = re.compile(r'[a-z]')
@@ -76,35 +88,84 @@ def grams(folded):
     """The set of runs of GRAM characters in already-folded text, spaces removed."""
     squeezed = folded.replace(' ', '')
     if len(squeezed) <= GRAM:
-        return {squeezed} if squeezed else set()
-    return {squeezed[i:i + GRAM] for i in range(len(squeezed) - GRAM + 1)}
+        return {hash(squeezed) & MASK} if squeezed else set()
+    return {hash(squeezed[i:i + GRAM]) & MASK for i in range(len(squeezed) - GRAM + 1)}
 
 
-def body_similarity(first, second):
+def texts_by_script(work):
+    """The work's folded texts, one per alphabet, whichever field holds them."""
+    found = {}
+    for field in ('lyrics', 'transliteration'):
+        text = getattr(work, field) or ''
+        script = script_of(text)
+        if script and script not in found:
+            found[script] = fold(text)
+    return found
+
+
+class Frequency:
+    """
+    How many works each run of text occurs in, across the library.
+
+    Built once per pass and handed to the comparison, so that what is common
+    to dozens of works can be set aside. In memory only: the hash behind it is
+    not stable between processes, and does not need to be.
+    """
+
+    def __init__(self):
+        self.counts = array('H', [0]) * BUCKETS
+
+    @classmethod
+    def of(cls, works):
+        frequency = cls()
+        for work in works:
+            seen = set()
+            for folded in texts_by_script(work).values():
+                seen |= grams(folded)
+            for gram in seen:
+                if frequency.counts[gram] < 65535:
+                    frequency.counts[gram] += 1
+        return frequency
+
+    def common(self, gram):
+        return self.counts[gram] >= COMMON_IN
+
+
+def body_similarity(first, second, frequency=None):
     """
     How alike two whole texts are, 0 to 1, or None if either is empty.
 
     How much of the shorter text the longer one holds, so a fuller copy of a
     poem still reads as the same poem, and a different poem behind the same
     opening reads as low. A copy holding under FULL_SHARE of the longer text
-    counts for proportionally less. A figure of exactly 1 is only given to
-    texts that read identically once folded: a near miss is never rounded up
-    to look certain.
+    counts for proportionally less. With a `frequency`, runs of text common to
+    many works are left out of the comparison. A figure of exactly 1 is only
+    given to texts that read identically once folded: a near miss is never
+    rounded up to look certain.
     """
     first_folded, second_folded = fold(first), fold(second)
     if not first_folded or not second_folded:
         return None
+    return _similarity(first_folded, second_folded, frequency)
+
+
+def _similarity(first_folded, second_folded, frequency):
     if first_folded.split() == second_folded.split():
         return 1.0
     a, b = grams(first_folded), grams(second_folded)
-    held = len(a & b) / min(len(a), len(b))
     share = min(len(a), len(b)) / max(len(a), len(b))
+    if frequency is not None:
+        a = {gram for gram in a if not frequency.common(gram)}
+        b = {gram for gram in b if not frequency.common(gram)}
+        if not a or not b:
+            return 0.0
+    held = len(a & b) / min(len(a), len(b))
     score = held * min(1.0, share / FULL_SHARE)
     # Floor to whole percent, and never 100: the review screen shows percent.
     return min(math.floor(score * 100) / 100, 0.99)
 
 
-def compare_works(first, second):
+def compare_works(first, second, frequency=None):
     """
     Similarity of two works, from the texts they hold in the same script.
 
@@ -114,17 +175,7 @@ def compare_works(first, second):
     another copy's transliteration. The best pairing counts. Returns None when
     they share no alphabet, leaving the caller to fall back on the openings.
     """
-    def texts(work):
-        found = {}
-        for field in ('lyrics', 'transliteration'):
-            text = getattr(work, field) or ''
-            script = script_of(text)
-            if script and script not in found:
-                found[script] = text
-        return found
-
-    first_texts, second_texts = texts(first), texts(second)
-    scores = [body_similarity(first_texts[script], second_texts[script])
+    first_texts, second_texts = texts_by_script(first), texts_by_script(second)
+    scores = [_similarity(first_texts[script], second_texts[script], frequency)
               for script in first_texts.keys() & second_texts.keys()]
-    scores = [score for score in scores if score is not None]
     return max(scores) if scores else None
