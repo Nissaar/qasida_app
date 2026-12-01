@@ -9,7 +9,7 @@ from django.dispatch import receiver
 from django.utils import timezone
 from django.utils.text import slugify
 
-from .dedup import build_signature
+from .dedup import build_roman_signature, build_signature
 from .search import build_document
 from .youtube import extract_youtube_id
 
@@ -429,12 +429,18 @@ class Qasida(models.Model):
     # because that one deliberately includes the title and the poet, which are
     # the fields that vary most between sites publishing the same poem.
     dedup_signature = models.TextField(blank=True, editable=False)
+    # The same, for the Roman-script text wherever the work keeps it (some
+    # sources store the Roman text as the lyrics), so a copy held in Roman and
+    # another held in Urdu with a transliteration still find each other.
+    dedup_roman = models.TextField(blank=True, editable=False)
 
     class Meta:
         indexes = [
             GinIndex(name='qasida_search_trgm', fields=['search_text'],
                      opclasses=['gin_trgm_ops']),
             GinIndex(name='qasida_dedup_trgm', fields=['dedup_signature'],
+                     opclasses=['gin_trgm_ops']),
+            GinIndex(name='qasida_dedup_roman_trgm', fields=['dedup_roman'],
                      opclasses=['gin_trgm_ops']),
         ]
 
@@ -538,10 +544,14 @@ class Qasida(models.Model):
         # gets a signature rather than being left unmatchable.
         return build_signature(self.lyrics, self.transliteration)
 
+    def build_dedup_roman(self):
+        return build_roman_signature(self.lyrics, self.transliteration)
+
     def save(self, *args, **kwargs):
         self.search_text = self.build_search_text()
         self.dedup_signature = self.build_dedup_signature()
-        extra_fields = {'search_text', 'dedup_signature'}
+        self.dedup_roman = self.build_dedup_roman()
+        extra_fields = {'search_text', 'dedup_signature', 'dedup_roman'}
 
         # The slug is settled before the row is written. It used to be filled
         # in by a second statement after an insert with slug='', and the column

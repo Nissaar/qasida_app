@@ -3,7 +3,7 @@
 import unittest
 from types import SimpleNamespace
 
-from core.dedup_compare import body_similarity, compare_works, fold
+from core.dedup_compare import body_similarity, compare_works, fold, script_of
 
 FORMULA = 'يا نبي سلام عليك يا رسول سلام عليك يا حبيب سلام عليك '
 
@@ -81,3 +81,29 @@ class CompareWorksTest(unittest.TestCase):
     def test_different_alphabets_have_nothing_to_compare(self):
         self.assertIsNone(compare_works(work(lyrics='يا نبي سلام عليك'),
                                         work(transliteration='ya nabi salam alayka')))
+
+
+class ScriptAndSpacingTest(unittest.TestCase):
+    URDU = 'زمیں میلی نہیں ہوتی، زماں میلا نہیں ہوتا\nمحمد کے غلاموں کا کفن میلا نہیں ہوتا\n\nمحبت کملی والے کی محبت ہی محبت ہے'
+    ROMAN = 'zameen maili nahin hoti zaman maila nahin hota\nmuhammad ke ghulamon ka kafan maila nahin hota'
+
+    def test_scripts_are_told_apart(self):
+        self.assertEqual(script_of(self.URDU), 'arabic')
+        self.assertEqual(script_of(self.ROMAN), 'latin')
+        self.assertIsNone(script_of('١٢٣ ...'))
+
+    def test_a_space_that_moves_does_not_change_the_score(self):
+        self.assertGreater(body_similarity(self.URDU, self.URDU.replace('کملی', 'کم لی')), 0.9)
+
+    def test_a_roman_text_stored_as_lyrics_meets_another_copy_s_transliteration(self):
+        roman_only = work(lyrics=self.ROMAN)
+        urdu_with_roman = work(lyrics=self.URDU, transliteration=self.ROMAN.replace('ghulamon', 'gulamon'))
+        self.assertGreater(compare_works(roman_only, urdu_with_roman), 0.5)
+
+    def test_a_shorter_copy_of_the_same_poem_still_scores_well(self):
+        full = self.URDU + '\n' + ' '.join(words(30, 3))
+        self.assertGreater(body_similarity(self.URDU, full), 0.5)
+
+    def test_a_fragment_inside_a_very_long_page_does_not_read_as_a_copy(self):
+        page = ' '.join(words(400, 5)) + ' ' + self.URDU + ' ' + ' '.join(words(400, 11))
+        self.assertLess(body_similarity(self.URDU, page), 0.3)

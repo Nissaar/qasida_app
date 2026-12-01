@@ -3840,6 +3840,25 @@ class DuplicateScanTest(TestCase):
                     .replace('ہ', 'ه'))
         self.assertEqual(dedup.scan(), 1)
 
+    def test_a_roman_copy_meets_urdu_copies_that_carry_a_transliteration(self):
+        from . import dedup
+        from .models import DuplicateLink
+        urdu = ('زمیں میلی نہیں ہوتی، زماں میلا نہیں ہوتا\n'
+                'محمد کے غلاموں کا کفن میلا نہیں ہوتا\n\n'
+                'محبت کملی والے کی محبت ہی محبت ہے\n') * 2
+        roman = ('zameen maili nahin hoti zaman maila nahin hota\n'
+                 'muhammad ke ghulamon ka kafan maila nahin hota\n\n'
+                 'mohabbat kamli wale ki mohabbat hi mohabbat hai\n') * 2
+        # One source keeps the Roman text as the lyrics, two keep the Urdu
+        # there and the Roman as the transliteration.
+        make_qasida(title='Zameen maili nahi hoti', lyrics=roman)
+        make_qasida(title='Zameen meli nahi hoti', lyrics=urdu,
+                    transliteration=roman.replace('ghulamon', 'gulamon'))
+        make_qasida(title='Zameen maili nahin hoti Naat Shareef',
+                    lyrics=urdu.replace('کملی', 'کم لی'), transliteration=roman)
+        self.assertEqual(dedup.scan(), 3)
+        self.assertEqual(DuplicateLink.objects.count(), 3)
+
     def test_checking_the_waiting_pairs_corrects_scores_and_keeps_rulings(self):
         from . import dedup
         from .models import DuplicateLink

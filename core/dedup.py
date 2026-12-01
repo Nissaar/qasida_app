@@ -29,8 +29,9 @@ Two stages:
 from django.contrib.postgres.search import TrigramSimilarity
 from django.db import connection, transaction
 from django.db.models import Q
+from django.db.models.functions import Greatest
 
-from .dedup_compare import compare_works, fold
+from .dedup_compare import compare_works, fold, script_of
 
 # How much of the opening to keep. Long enough that two poems sharing a
 # formulaic first line are still told apart, short enough that a source
@@ -65,6 +66,22 @@ def build_signature(*texts):
     return ''
 
 
+def build_roman_signature(*texts):
+    """
+    The opening of the work's Roman-script text, wherever it is kept.
+
+    Some sources store the Roman text as the lyrics and others as the
+    transliteration, so every text is looked at, not just the first. Empty for
+    a work with no Roman text. It nominates candidates alongside the main
+    signature: a Roman copy and an Urdu one share no letters, but the Urdu
+    one's transliteration reads like the Roman copy.
+    """
+    for text in texts:
+        if script_of(text) == 'latin':
+            return fold(text)[:SIGNATURE_LENGTH]
+    return ''
+
+
 def candidates_for(qasida, threshold=FUZZY_THRESHOLD, above_pk=None):
     """
     Works that read like the same poem as this one, closest first.
@@ -86,13 +103,23 @@ def candidates_for(qasida, threshold=FUZZY_THRESHOLD, above_pk=None):
         return []
 
     loose = min(threshold, CANDIDATE_THRESHOLD)
+    roman = getattr(qasida, 'dedup_roman', '')
+    # Nominated by either opening: the work's own, against other works' own, or
+    # its Roman one against theirs (so a Roman copy meets an Urdu copy that
+    # carries a transliteration). Each branch is a `%` match a trigram index
+    # can answer.
+    nominated = Q(dedup_signature__trigram_similar=signature)
+    similarity = TrigramSimilarity('dedup_signature', signature)
+    if roman:
+        nominated |= Q(dedup_roman__trigram_similar=roman)
+        similarity = Greatest(similarity, TrigramSimilarity('dedup_roman', roman))
     others = (Qasida.objects
               .exclude(pk=qasida.pk)
               .exclude(dedup_signature='')
               .exclude(replaced_by__isnull=False)
               .exclude(review_state=Qasida.REVIEW_REJECTED)
-              .filter(dedup_signature__trigram_similar=signature)
-              .annotate(score=TrigramSimilarity('dedup_signature', signature))
+              .filter(nominated)
+              .annotate(score=similarity)
               .filter(score__gte=loose)
               .only('pk', 'dedup_signature', 'lyrics', 'transliteration')
               .order_by('-score'))
@@ -261,7 +288,7 @@ def scan(queryset=None, threshold=FUZZY_THRESHOLD):
                 .exclude(review_state=Qasida.REVIEW_REJECTED))
     created_count = 0
     works = queryset.exclude(dedup_signature='').only(
-        'pk', 'dedup_signature', 'lyrics', 'transliteration')
+        'pk', 'dedup_signature', 'dedup_roman', 'lyrics', 'transliteration')
     for qasida in works.iterator():
         created_count += record_duplicates(
             qasida, threshold, above_pk=qasida.pk if whole_library else None)
