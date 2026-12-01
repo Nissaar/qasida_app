@@ -19,13 +19,19 @@ class Command(BaseCommand):
     def add_arguments(self, parser):
         parser.add_argument(
             '--threshold', type=float, default=dedup.FUZZY_THRESHOLD,
-            help=("How alike two openings must be, 0 to 1 "
+            help=("How alike two whole texts must be, 0 to 1 "
                   f"(default {dedup.FUZZY_THRESHOLD}). Lower catches more and "
                   "raises more false pairs."))
         parser.add_argument(
             '--rebuild-signatures', action='store_true',
             help=("Recompute every work's signature first. Needed after the "
                   "signature rules change, not for an ordinary scan."))
+
+        parser.add_argument(
+            '--recheck-pending', action='store_true',
+            help=("Read every pair still waiting on a ruling in full, correct "
+                  "its score and withdraw the ones that are not duplicates. "
+                  "Pairs already ruled on are never touched."))
 
     def handle(self, *args, **options):
         if options['rebuild_signatures']:
@@ -42,6 +48,11 @@ class Command(BaseCommand):
                         dedup_signature=signature)
                     rebuilt += 1
             self.stdout.write(f'  {rebuilt} signatures changed.')
+
+        if options['recheck_pending']:
+            rescored, withdrawn = dedup.recheck_pending(options['threshold'])
+            self.stdout.write(f'Waiting pairs: {rescored} rescored, '
+                              f'{withdrawn} withdrawn as not duplicates.')
 
         scanned = Qasida.objects.exclude(dedup_signature='').count()
         self.stdout.write(f'Scanning {scanned} works at threshold '

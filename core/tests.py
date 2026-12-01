@@ -3813,6 +3813,48 @@ class DuplicateScanTest(TestCase):
         self.assertEqual((link.first_id, link.second_id), (a.pk, b.pk))
         self.assertEqual(dedup.scan(), 0)
 
+    def test_a_copy_that_differs_is_never_filed_as_certain(self):
+        from . import dedup
+        from .models import DuplicateLink
+        make_qasida(title='One copy', lyrics=self.OPENING)
+        make_qasida(title='Other copy', lyrics=self.OPENING + ' زيادة')
+        dedup.scan()
+        self.assertLess(DuplicateLink.objects.get().score, 1.0)
+
+    def test_two_poems_on_one_formula_are_not_filed(self):
+        from . import dedup
+        from .models import DuplicateLink
+        from .test_dedup_compare import FORMULA, words
+        # The openings are identical for far longer than the signature keeps,
+        # so only reading the rest of the text can tell the poems apart.
+        make_qasida(title='First poem', lyrics=FORMULA * 6 + ' '.join(words(120, 1)))
+        make_qasida(title='Second poem', lyrics=FORMULA * 6 + ' '.join(words(120, 9)))
+        self.assertEqual(dedup.scan(), 0)
+        self.assertFalse(DuplicateLink.objects.exists())
+
+    def test_copies_in_urdu_and_arabic_letters_are_one_poem(self):
+        from . import dedup
+        text = 'یا رسول اللہ کرم کیجئے ہم پر نگاہ کرم ہو ' * 4
+        make_qasida(title='Urdu copy', lyrics=text)
+        make_qasida(title='Arabic copy', lyrics=text.replace('ک', 'ك').replace('ی', 'ي')
+                    .replace('ہ', 'ه'))
+        self.assertEqual(dedup.scan(), 1)
+
+    def test_checking_the_waiting_pairs_corrects_scores_and_keeps_rulings(self):
+        from . import dedup
+        from .models import DuplicateLink
+        from .test_dedup_compare import FORMULA, words
+        a = make_qasida(title='First poem', lyrics=FORMULA * 6 + ' '.join(words(120, 1)))
+        b = make_qasida(title='Second poem', lyrics=FORMULA * 6 + ' '.join(words(120, 9)))
+        c = make_qasida(title='A third', lyrics=FORMULA * 6 + ' '.join(words(120, 5)))
+        # Filed as they used to be, from the opening alone.
+        inflated = DuplicateLink.objects.create(first=a, second=b, score=1.0)
+        ruled = DuplicateLink.objects.create(
+            first=b, second=c, score=1.0, state=DuplicateLink.STATE_DISTINCT)
+        self.assertEqual(dedup.recheck_pending(), (0, 1))
+        self.assertFalse(DuplicateLink.objects.filter(pk=inflated.pk).exists())
+        self.assertTrue(DuplicateLink.objects.filter(pk=ruled.pk).exists())
+
 
 class AddToCollectionTest(TestCase):
     def test_works_already_in_it_keep_their_place(self):
