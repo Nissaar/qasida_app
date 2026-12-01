@@ -26,12 +26,14 @@ Two stages:
   filed - and the 100% a reviewer reads - is how alike the whole texts are.
 """
 
+import time
+
 from django.contrib.postgres.search import TrigramSimilarity
 from django.db import connection, transaction
 from django.db.models import Q
 from django.db.models.functions import Greatest
 
-from .dedup_compare import compare_works, fold, script_of
+from .dedup_compare import Frequency, compare_works, fold, script_of
 
 # How much of the opening to keep. Long enough that two poems sharing a
 # formulaic first line are still told apart, short enough that a source
@@ -39,8 +41,14 @@ from .dedup_compare import compare_works, fold, script_of
 SIGNATURE_LENGTH = 240
 
 # Below this, two whole texts are merely drawing on the same devotional
-# vocabulary, which nearly everything here does.
-FUZZY_THRESHOLD = 0.5
+# vocabulary, which nearly everything here does. Chosen on real pairs: with
+# page furniture set aside (see dedup_compare.COMMON_IN), unrelated works scored
+# up to 0.16 and genuine copies 0.4 and over.
+FUZZY_THRESHOLD = 0.3
+
+# When two works share no alphabet to read in full, the openings alone have to
+# be this alike.
+OPENING_ONLY_THRESHOLD = 0.55
 
 # How alike two openings must be for the pair to be read in full. Looser than
 # the threshold on purpose: the opening only nominates, the whole text decides.
@@ -66,6 +74,33 @@ def build_signature(*texts):
     return ''
 
 
+# The library's text frequencies take about half a minute to build, so one pass
+# builds them once, and a ruling made in the admin reuses a recent table.
+FREQUENCY_MAX_AGE = 3600
+_frequency_cache = (0.0, None)
+
+
+def library_frequency(fresh=False):
+    """
+    How common each run of text is across the works on offer.
+
+    Rebuilt for every whole-library pass; a ruling's quick refresh reuses a
+    table up to an hour old, since what is common to many works does not move
+    from one ruling to the next.
+    """
+    global _frequency_cache
+    from .models import Qasida
+
+    built_at, table = _frequency_cache
+    if fresh or table is None or time.monotonic() - built_at > FREQUENCY_MAX_AGE:
+        works = (Qasida.objects.exclude(replaced_by__isnull=False)
+                 .exclude(review_state=Qasida.REVIEW_REJECTED)
+                 .only('lyrics', 'transliteration'))
+        table = Frequency.of(works.iterator())
+        _frequency_cache = (time.monotonic(), table)
+    return table
+
+
 def build_roman_signature(*texts):
     """
     The opening of the work's Roman-script text, wherever it is kept.
@@ -82,7 +117,7 @@ def build_roman_signature(*texts):
     return ''
 
 
-def candidates_for(qasida, threshold=FUZZY_THRESHOLD, above_pk=None):
+def candidates_for(qasida, threshold=FUZZY_THRESHOLD, above_pk=None, frequency=None):
     """
     Works that read like the same poem as this one, closest first.
 
@@ -102,30 +137,10 @@ def candidates_for(qasida, threshold=FUZZY_THRESHOLD, above_pk=None):
     if not signature:
         return []
 
+    if frequency is None:
+        frequency = library_frequency()
     loose = min(threshold, CANDIDATE_THRESHOLD)
     roman = getattr(qasida, 'dedup_roman', '')
-    # Nominated by either opening: the work's own, against other works' own, or
-    # its Roman one against theirs (so a Roman copy meets an Urdu copy that
-    # carries a transliteration). Each branch is a `%` match a trigram index
-    # can answer.
-    nominated = Q(dedup_signature__trigram_similar=signature)
-    similarity = TrigramSimilarity('dedup_signature', signature)
-    if roman:
-        nominated |= Q(dedup_roman__trigram_similar=roman)
-        similarity = Greatest(similarity, TrigramSimilarity('dedup_roman', roman))
-    others = (Qasida.objects
-              .exclude(pk=qasida.pk)
-              .exclude(dedup_signature='')
-              .exclude(replaced_by__isnull=False)
-              .exclude(review_state=Qasida.REVIEW_REJECTED)
-              .filter(nominated)
-              .annotate(score=similarity)
-              .filter(score__gte=loose)
-              .only('pk', 'dedup_signature', 'lyrics', 'transliteration')
-              .order_by('-score'))
-    if above_pk is not None:
-        others = others.filter(pk__gt=above_pk)
-    others = others[:CANDIDATE_LIMIT]
 
     with transaction.atomic():
         # `%` matches at pg_trgm's own threshold, set for this transaction
@@ -133,16 +148,50 @@ def candidates_for(qasida, threshold=FUZZY_THRESHOLD, above_pk=None):
         with connection.cursor() as cursor:
             cursor.execute(
                 f'SET LOCAL pg_trgm.similarity_threshold = {float(loose):.4f}')
-        rows = list(others)
+        # Nominated by either opening: the work's own against other works' own,
+        # or its Roman one against theirs (so a Roman copy meets an Urdu copy
+        # that carries a transliteration). Each is a lookup of its own, because
+        # the two joined by OR make the planner read every row instead of using
+        # the trigram indexes, and the scan then grew with the square of the
+        # library.
+        nominated = set(Qasida.objects
+                        .filter(dedup_signature__trigram_similar=signature)
+                        .values_list('pk', flat=True))
+        if roman:
+            nominated.update(Qasida.objects
+                             .filter(dedup_roman__trigram_similar=roman)
+                             .values_list('pk', flat=True))
+    nominated.discard(qasida.pk)
+    if not nominated:
+        return []
+
+    similarity = TrigramSimilarity('dedup_signature', signature)
+    if roman:
+        similarity = Greatest(similarity, TrigramSimilarity('dedup_roman', roman))
+    others = (Qasida.objects
+              .filter(pk__in=nominated)
+              .exclude(dedup_signature='')
+              .exclude(replaced_by__isnull=False)
+              .exclude(review_state=Qasida.REVIEW_REJECTED)
+              .annotate(score=similarity)
+              .filter(score__gte=loose)
+              .only('pk', 'dedup_signature', 'lyrics', 'transliteration')
+              .order_by('-score'))
+    if above_pk is not None:
+        others = others.filter(pk__gt=above_pk)
+    rows = list(others[:CANDIDATE_LIMIT])
 
     found = []
     for other in rows:
-        score = compare_works(qasida, other)
+        score = compare_works(qasida, other, frequency)
         if score is None:
             # No kind of text in common to read in full (one holds only the
             # original, the other only a transliteration), so the openings are
-            # all there is. They cannot prove the texts identical.
+            # all there is. They cannot prove the texts identical, and are a
+            # weaker witness than the whole text, so they must be closer.
             score = min(round(other.score, 2), 0.99)
+            if score < max(threshold, OPENING_ONLY_THRESHOLD):
+                continue
         if score < threshold:
             continue
         found.append((other, score,
@@ -152,7 +201,7 @@ def candidates_for(qasida, threshold=FUZZY_THRESHOLD, above_pk=None):
     return found
 
 
-def record_duplicates(qasida, threshold=FUZZY_THRESHOLD, above_pk=None):
+def record_duplicates(qasida, threshold=FUZZY_THRESHOLD, above_pk=None, frequency=None):
     """
     Link this work to anything that looks like the same poem.
 
@@ -162,7 +211,7 @@ def record_duplicates(qasida, threshold=FUZZY_THRESHOLD, above_pk=None):
     from .models import DuplicateLink
 
     created_count = 0
-    for other, score, matched_on in candidates_for(qasida, threshold, above_pk):
+    for other, score, matched_on in candidates_for(qasida, threshold, above_pk, frequency):
         first, second = sorted((qasida, other), key=lambda work: work.pk)
         link, created = DuplicateLink.objects.get_or_create(
             first=first, second=second,
@@ -204,11 +253,11 @@ def withdraw_hidden():
     return count
 
 
-def _rescore(links, threshold):
+def _rescore(links, threshold, frequency):
     """Read each waiting pair in full. Returns (rescored, withdrawn)."""
     rescored = withdrawn = 0
     for link in links:
-        score = compare_works(link.first, link.second)
+        score = compare_works(link.first, link.second, frequency)
         if score is None:
             continue
         if score < threshold:
@@ -221,7 +270,7 @@ def _rescore(links, threshold):
     return rescored, withdrawn
 
 
-def recheck_pending(threshold=FUZZY_THRESHOLD):
+def recheck_pending(threshold=FUZZY_THRESHOLD, frequency=None):
     """
     Read every pair still waiting on a ruling in full, and correct the queue.
 
@@ -235,10 +284,12 @@ def recheck_pending(threshold=FUZZY_THRESHOLD):
     """
     from .models import DuplicateLink
 
+    if frequency is None:
+        frequency = library_frequency(fresh=True)
     withdrawn = withdraw_hidden()
     waiting = (DuplicateLink.objects.filter(state=DuplicateLink.STATE_PENDING)
                .select_related('first', 'second'))
-    rescored, dropped = _rescore(waiting.iterator(), threshold)
+    rescored, dropped = _rescore(waiting.iterator(), threshold, frequency)
     return rescored, withdrawn + dropped
 
 
@@ -257,8 +308,9 @@ def refresh_work(work, threshold=FUZZY_THRESHOLD):
     withdrawn = withdraw_hidden()
     mine = (DuplicateLink.objects.filter(state=DuplicateLink.STATE_PENDING)
             .filter(Q(first=work) | Q(second=work)).select_related('first', 'second'))
-    rescored, dropped = _rescore(list(mine), threshold)
-    filed = record_duplicates(work, threshold)
+    frequency = library_frequency()
+    rescored, dropped = _rescore(list(mine), threshold, frequency)
+    filed = record_duplicates(work, threshold, frequency=frequency)
     return rescored, withdrawn + dropped, filed
 
 
@@ -269,11 +321,12 @@ def refresh(threshold=FUZZY_THRESHOLD):
     Only what exists is compared (hidden and rejected copies are left out),
     and no ruling is touched. Returns (rescored, withdrawn, filed).
     """
-    rescored, withdrawn = recheck_pending(threshold)
-    return rescored, withdrawn, scan(threshold=threshold)
+    frequency = library_frequency(fresh=True)
+    rescored, withdrawn = recheck_pending(threshold, frequency)
+    return rescored, withdrawn, scan(threshold=threshold, frequency=frequency)
 
 
-def scan(queryset=None, threshold=FUZZY_THRESHOLD):
+def scan(queryset=None, threshold=FUZZY_THRESHOLD, frequency=None):
     """Look for duplicates across a set of works. Returns links created."""
     from .models import Qasida
 
@@ -286,10 +339,13 @@ def scan(queryset=None, threshold=FUZZY_THRESHOLD):
     # A copy an editor has hidden, or rejected, is not offered a partner.
     queryset = (queryset.exclude(replaced_by__isnull=False)
                 .exclude(review_state=Qasida.REVIEW_REJECTED))
+    if frequency is None:
+        frequency = library_frequency(fresh=True)
     created_count = 0
     works = queryset.exclude(dedup_signature='').only(
         'pk', 'dedup_signature', 'dedup_roman', 'lyrics', 'transliteration')
     for qasida in works.iterator():
         created_count += record_duplicates(
-            qasida, threshold, above_pk=qasida.pk if whole_library else None)
+            qasida, threshold, above_pk=qasida.pk if whole_library else None,
+            frequency=frequency)
     return created_count

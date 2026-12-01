@@ -3,7 +3,8 @@
 import unittest
 from types import SimpleNamespace
 
-from core.dedup_compare import body_similarity, compare_works, fold, script_of
+from core.dedup_compare import (COMMON_IN, Frequency, body_similarity, compare_works, fold,
+                                script_of)
 
 FORMULA = 'يا نبي سلام عليك يا رسول سلام عليك يا حبيب سلام عليك '
 
@@ -107,3 +108,34 @@ class ScriptAndSpacingTest(unittest.TestCase):
     def test_a_fragment_inside_a_very_long_page_does_not_read_as_a_copy(self):
         page = ' '.join(words(400, 5)) + ' ' + self.URDU + ' ' + ' '.join(words(400, 11))
         self.assertLess(body_similarity(self.URDU, page), 0.3)
+
+
+class FrequencyTest(unittest.TestCase):
+    """Page furniture shared by many works says nothing about two being one poem."""
+
+    HEADER = ' '.join(words(30, 2))
+
+    def library(self):
+        # One site whose every post opens on the same furniture.
+        return [work(lyrics=self.HEADER + ' ' + ' '.join(words(15, salt)))
+                for salt in range(3, 3 + COMMON_IN + 1)]
+
+    def test_unrelated_posts_sharing_furniture_look_alike_without_the_library(self):
+        a, b = self.library()[:2]
+        self.assertGreater(compare_works(a, b), 0.3)
+
+    def test_the_furniture_is_set_aside_once_the_library_is_known(self):
+        library = self.library()
+        a, b = library[:2]
+        self.assertLess(compare_works(a, b, Frequency.of(library)), 0.1)
+
+    def test_a_few_copies_of_one_poem_are_not_mistaken_for_furniture(self):
+        poem = ' '.join(words(60, 7))
+        copies = [work(lyrics=poem + ' ' + ' '.join(words(4, 50 + n))) for n in range(5)]
+        score = compare_works(copies[0], copies[1], Frequency.of(copies + self.library()))
+        self.assertGreater(score, 0.7)
+
+    def test_a_poem_made_only_of_furniture_still_matches_itself_exactly(self):
+        library = self.library()
+        twin = work(lyrics=library[0].lyrics)
+        self.assertEqual(compare_works(library[0], twin, Frequency.of(library)), 1.0)

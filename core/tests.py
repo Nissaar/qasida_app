@@ -3799,6 +3799,11 @@ class QueryCountTest(TestCase):
         self.assertEqual(self.queries_for(work.get_absolute_url()), one)
 
 
+def dedup_compare_common_in():
+    from .dedup_compare import COMMON_IN
+    return COMMON_IN
+
+
 class DuplicateScanTest(TestCase):
     OPENING = 'مولاي صل وسلم دائما ابدا على حبيبك خير الخلق كلهم ' * 3
 
@@ -3858,6 +3863,16 @@ class DuplicateScanTest(TestCase):
                     lyrics=urdu.replace('کملی', 'کم لی'), transliteration=roman)
         self.assertEqual(dedup.scan(), 3)
         self.assertEqual(DuplicateLink.objects.count(), 3)
+
+    def test_posts_that_only_share_a_site_s_furniture_are_not_filed(self):
+        from . import dedup
+        from .models import DuplicateLink
+        from .test_dedup_compare import words
+        header = 'Jumu a Mubaraka By Shaykh Muhammad al Yaqoubi ' + ' '.join(words(25, 2)) + ' '
+        for n in range(dedup_compare_common_in() + 2):
+            make_qasida(title=f'Post {n}', lyrics=header + ' '.join(words(8, 3 + n)))
+        self.assertEqual(dedup.scan(), 0)
+        self.assertFalse(DuplicateLink.objects.exists())
 
     def test_checking_the_waiting_pairs_corrects_scores_and_keeps_rulings(self):
         from . import dedup
