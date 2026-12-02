@@ -23,10 +23,13 @@ Kept free of Django so the checks can be tested without a database:
 import base64
 import hashlib
 import json
+import logging
 import re
 import secrets
 import time
 from urllib.parse import urlencode
+
+logger = logging.getLogger(__name__)
 
 AUTH_URL = 'https://accounts.google.com/o/oauth2/v2/auth'
 TOKEN_URL = 'https://oauth2.googleapis.com/token'
@@ -100,10 +103,19 @@ def exchange_code(client_id, client_secret, redirect_uri, code, verifier, post=N
         }, timeout=10)
         payload = response.json()
     except Exception as error:  # network error, bad JSON, anything
+        logger.warning('Google sign-in: token request failed: %s: %s',
+                       type(error).__name__, error)
         raise GoogleSignInError(
             'Google could not be reached. Please try again in a moment.') from error
     id_token = payload.get('id_token') if isinstance(payload, dict) else None
     if response.status_code != 200 or not id_token:
+        # Google's own reason (invalid_client, redirect_uri_mismatch,
+        # invalid_grant ...) is what tells an operator what to fix. It names
+        # the problem, never carries the secret or the code.
+        detail = payload if isinstance(payload, dict) else {}
+        logger.warning('Google sign-in: token request refused (HTTP %s): %s %s',
+                       response.status_code, str(detail.get('error'))[:80],
+                       str(detail.get('error_description'))[:200])
         raise GoogleSignInError('Google did not accept that sign-in. Please try again.')
     return decode_id_token(id_token)
 

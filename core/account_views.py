@@ -6,6 +6,7 @@ about one person's relationship to it - what they saved, what they read, what
 they suggested, and how they want it laid out.
 """
 
+import logging
 import secrets
 import time
 
@@ -30,6 +31,8 @@ from .forms import (AccountEmailForm, FavouriteNoteForm, ReadingPreferencesForm,
 from .models import (Contribution, Favourite, Qasida, ReaderProfile,
                      ReadingHistory, Suggestion)
 from .search import normalize
+
+logger = logging.getLogger(__name__)
 
 PAGE_SIZE = 24
 
@@ -158,6 +161,9 @@ def _google_redirect_uri(request):
 
 
 def _google_failed(request, message):
+    # Said to the reader, and also written down: a refusal that leaves no
+    # trace in the log cannot be diagnosed by whoever runs the site.
+    logger.warning('Google sign-in refused: %s', message)
     messages.error(request, message)
     return redirect('login')
 
