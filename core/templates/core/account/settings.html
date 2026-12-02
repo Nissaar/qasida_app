@@ -45,7 +45,15 @@
                 <button type="submit" name="save_email" value="1" class="btn-primary">Save email</button>
             </form>
             <p class="mt-5 pt-5 border-t border-stone-100 dark:border-stone-800">
+                {% if has_password %}
                 <a href="{% url 'password_change' %}" class="btn-ghost">Change your password</a>
+                {% else %}
+                <span class="text-sm text-stone-600 dark:text-stone-300">
+                    You sign in with Google, so this account has no password.
+                    If you would like one as well, <a href="{% url 'password_reset' %}"
+                    class="text-brand-700 dark:text-brand-300 hover:underline">ask for a link to set it</a>.
+                </span>
+                {% endif %}
             </p>
         </section>
 

@@ -49,6 +49,12 @@ def _count(user, is_staff):
     }
 
 
+def google_signin(request):
+    """Whether the sign-in and sign-up pages should offer "Continue with Google"."""
+    from . import google_signin as google
+    return {'google_signin_enabled': google.enabled()}
+
+
 def site_contact(request):
     """
     The address the library is reachable at.

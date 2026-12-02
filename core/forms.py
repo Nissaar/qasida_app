@@ -207,15 +207,15 @@ class StyledPasswordResetForm(StyledFormMixin, PasswordResetForm):
     Django looks the address up case-sensitively by default, which quietly
     sends nothing when someone capitalises it differently from how they
     registered. Neither version tells the visitor whether an account exists.
+
+    Accounts opened with Google have no password, and Django's form skips
+    those. They are included here on purpose: this link is how such an account
+    gets a password as well, and it goes only to the address on the account.
     """
 
     def get_users(self, email):
-        from django.contrib.auth.hashers import is_password_usable
-        return (
-            user for user in get_user_model()._default_manager.filter(
-                email__iexact=email, is_active=True)
-            if is_password_usable(user.password)
-        )
+        return get_user_model()._default_manager.filter(
+            email__iexact=email, is_active=True)
 
 
 class AccountEmailForm(StyledFormMixin, forms.ModelForm):

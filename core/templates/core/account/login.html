@@ -10,7 +10,8 @@
 {% endblock %}
 
 {% block body %}
-<form method="post" class="space-y-4 mt-6">
+<div class="mt-6">{% include 'core/account/_google_button.html' %}</div>
+<form method="post" class="space-y-4{% if not google_signin_enabled %} mt-6{% endif %}">
     {% csrf_token %}
     {% include 'core/_form.html' %}
     {% if next %}<input type="hidden" name="next" value="{{ next }}">{% endif %}

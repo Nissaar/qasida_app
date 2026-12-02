@@ -20,6 +20,7 @@
 
         <form method="post" class="space-y-4 mt-6">
             {% csrf_token %}
+            {% if has_password %}
             <div>
                 <label for="confirm-password" class="block text-sm font-medium mb-1">
                     Confirm with your password
@@ -27,6 +28,15 @@
                 <input id="confirm-password" type="password" name="password" required
                        autocomplete="current-password" class="input">
             </div>
+            {% else %}
+            <div>
+                <label for="confirm-username" class="block text-sm font-medium mb-1">
+                    Confirm by typing your username, <span class="font-mono">{{ user.get_username }}</span>
+                </label>
+                <input id="confirm-username" type="text" name="username" required
+                       autocomplete="off" class="input">
+            </div>
+            {% endif %}
             <div class="flex flex-wrap gap-2">
                 <button type="submit" class="btn bg-red-700 text-white hover:bg-red-800">
                     Delete my account

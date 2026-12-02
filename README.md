@@ -24,6 +24,10 @@ The services use host networking on purpose: under WSL2's mirrored networking mo
 
 [.env.prod.example](.env.prod.example) lists every setting for production: the hostname Traefik routes, `DJANGO_ALLOWED_HOSTS`, `DJANGO_CSRF_TRUSTED_ORIGINS`, a fresh `DJANGO_SECRET_KEY`, the database login, and password-reset mail (Mailgun SMTP credentials, not the account API key). Copy it to `.env`, which is git-ignored. The app refuses to start in production without a real secret key. The container entrypoint waits for Postgres, runs migrations and the source reconciliation, and stops on any failure instead of serving a half-migrated site.
 
+### Sign in with Google (optional)
+
+Set `GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET` on the web container (steps in [.env.prod.example](.env.prod.example)) and the sign-in and sign-up pages offer "Continue with Google". Without them nothing changes. A Google sign-in joins the account that already holds the same *confirmed* email address, otherwise opens a new one with no password; the protocol is in [core/google_oidc.py](core/google_oidc.py), the account rules in [core/google_signin.py](core/google_signin.py).
+
 ## Tests
 
 ```sh

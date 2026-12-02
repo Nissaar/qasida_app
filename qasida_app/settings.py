@@ -154,6 +154,7 @@ TEMPLATES = [
                 "django.contrib.messages.context_processors.messages",
                 "core.context_processors.library_stats",
                 "core.context_processors.site_contact",
+                "core.context_processors.google_signin",
                 "core.viewer.context",
             ],
         },
@@ -266,6 +267,14 @@ LOGIN_REDIRECT_URL = "my_library"
 SESSION_COOKIE_AGE = 60 * 60 * 24 * 14
 SESSION_COOKIE_SAMESITE = "Lax"
 SESSION_COOKIE_HTTPONLY = True
+
+# "Continue with Google". Both empty = the button is not shown and the two
+# /accounts/google/ URLs answer 404, so a deployment without credentials is
+# exactly the site it was. Made in the Google Cloud console under APIs &
+# Services > Credentials > OAuth client ID (Web application); the authorised
+# redirect URI to register there is https://<site>/accounts/google/callback/.
+GOOGLE_CLIENT_ID = os.environ.get("GOOGLE_CLIENT_ID", "").strip()
+GOOGLE_CLIENT_SECRET = os.environ.get("GOOGLE_CLIENT_SECRET", "").strip()
 
 # Failed sign-in attempts allowed before the form starts refusing, which stops
 # it being used to walk a password list. Counted separately per account and per
