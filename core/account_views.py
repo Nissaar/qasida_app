@@ -6,6 +6,9 @@ about one person's relationship to it - what they saved, what they read, what
 they suggested, and how they want it laid out.
 """
 
+import secrets
+import time
+
 from django.conf import settings
 from django.contrib import messages
 from django.contrib.auth import login, logout
@@ -14,14 +17,14 @@ from django.contrib.auth.views import (LoginView, PasswordResetConfirmView,
                                        PasswordResetView)
 from django.core.paginator import Paginator
 from django.db import IntegrityError
-from django.http import JsonResponse
+from django.http import Http404, JsonResponse
 from django.shortcuts import get_object_or_404, redirect, render
 from django.urls import reverse
 from django.utils.http import url_has_allowed_host_and_scheme
 from django.views.decorators.cache import never_cache
 from django.views.decorators.http import require_POST
 
-from . import throttle, verification
+from . import google_oidc, google_signin, throttle, verification
 from .forms import (AccountEmailForm, FavouriteNoteForm, ReadingPreferencesForm,
                     RegistrationForm, SignInForm)
 from .models import (Contribution, Favourite, Qasida, ReaderProfile,
@@ -136,6 +139,89 @@ def register(request):
         return redirect(_safe_next(request, fallback='my_library'))
 
     return render(request, 'core/account/register.html', {'form': form})
+
+
+# --------------------------------------------------------------------------
+# Sign in with Google
+#
+# Two views: one sends the browser to Google, one receives it back. The
+# attempt's single-use values (state, nonce, PKCE verifier) wait in the
+# session between them, so a callback that was not started from this browser
+# - a link someone else planted - finds nothing to match and is refused.
+# --------------------------------------------------------------------------
+
+GOOGLE_SESSION_KEY = 'google-signin'
+
+
+def _google_redirect_uri(request):
+    return request.build_absolute_uri(reverse('google_callback'))
+
+
+def _google_failed(request, message):
+    messages.error(request, message)
+    return redirect('login')
+
+
+def google_start(request):
+    """Send the visitor to Google to choose an account."""
+    if not google_signin.enabled():
+        raise Http404
+    if request.user.is_authenticated:
+        return redirect('my_library')
+
+    flow = google_oidc.new_flow()
+    flow['next'] = _safe_next(request, fallback='my_library')
+    request.session[GOOGLE_SESSION_KEY] = flow
+    return redirect(google_oidc.authorization_url(
+        settings.GOOGLE_CLIENT_ID, _google_redirect_uri(request), flow))
+
+
+@never_cache
+def google_callback(request):
+    """Google sends the visitor back here; sign them in or say why not."""
+    if not google_signin.enabled():
+        raise Http404
+
+    # Used once whatever happens next, so a callback cannot be replayed.
+    flow = request.session.pop(GOOGLE_SESSION_KEY, None)
+    if not flow:
+        return _google_failed(request, 'That Google sign-in was not started here, or '
+                                       'has already been used. Please try again.')
+    given = request.GET.get('state', '')
+    if (not given or not secrets.compare_digest(given, flow.get('state', ''))
+            or time.time() - flow.get('started', 0) > google_oidc.MAX_FLOW_AGE):
+        return _google_failed(request, 'That Google sign-in took too long or did not '
+                                       'match. Please try again.')
+    if request.GET.get('error'):
+        # The person pressed Cancel, or Google refused. Not an error to shout about.
+        return _google_failed(request, 'Google sign-in was cancelled.')
+    code = request.GET.get('code', '')
+    if not code:
+        return _google_failed(request, 'Google did not send a sign-in. Please try again.')
+
+    try:
+        claims = google_oidc.exchange_code(
+            settings.GOOGLE_CLIENT_ID, settings.GOOGLE_CLIENT_SECRET,
+            _google_redirect_uri(request), code, flow['verifier'])
+        subject, address = google_oidc.check_claims(
+            claims, settings.GOOGLE_CLIENT_ID, flow['nonce'])
+        # A new account counts against the same hourly cap as the sign-up
+        # form, so this is not a way round it. Checked before the account is
+        # made, recorded after.
+        key = f'register:ip:{throttle.client_ip(request)}'
+        user, created = google_signin.user_for(
+            subject, address, may_create=not throttle.over_limit(key, REGISTER_LIMIT))
+    except google_oidc.GoogleSignInError as error:
+        return _google_failed(request, str(error))
+
+    if created:
+        throttle.record(key, REGISTER_WINDOW)
+    login(request, user, backend=DEFAULT_BACKEND)
+    if created:
+        messages.success(
+            request,
+            f"Welcome, {user.username}. Anything you save is now kept to your account.")
+    return redirect(flow.get('next') or 'my_library')
 
 
 # Reset emails asked for in an hour: per address typed, so nobody can fill a
@@ -429,6 +515,7 @@ def account_settings(request):
         'email_form': email_form,
         'profile': profile,
         'email_verified': profile.email_verified,
+        'has_password': request.user.has_usable_password(),
         'preferences_form': preferences_form,
         'tab': 'settings',
         'saved_count': Favourite.objects.filter(user=request.user).count(),
@@ -450,9 +537,19 @@ def delete_account(request):
     published stay, detached from the person who sent them, because they have
     become part of the library's text.
     """
+    # An account made through Google has no password to ask for, so it is
+    # asked to type its username instead: still a deliberate act, which is
+    # all a password was there to ensure.
+    has_password = request.user.has_usable_password()
     if request.method == 'POST':
-        if not request.user.check_password(request.POST.get('password', '')):
-            messages.error(request, 'That password is not right, so nothing was deleted.')
+        if has_password:
+            confirmed = request.user.check_password(request.POST.get('password', ''))
+            refusal = 'That password is not right, so nothing was deleted.'
+        else:
+            confirmed = request.POST.get('username', '').strip() == request.user.get_username()
+            refusal = 'That is not your username, so nothing was deleted.'
+        if not confirmed:
+            messages.error(request, refusal)
             return redirect('delete_account')
 
         username = request.user.username
@@ -464,5 +561,6 @@ def delete_account(request):
 
     return render(request, 'core/account/delete.html', {
         'tab': 'settings',
+        'has_password': has_password,
         'saved_count': Favourite.objects.filter(user=request.user).count(),
     })

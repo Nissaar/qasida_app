@@ -78,6 +78,9 @@ urlpatterns = [
     # default is quietly served in admin styling instead of the site's.
     path('accounts/register/', account_views.register, name='register'),
     path('accounts/login/', account_views.SignInView.as_view(), name='login'),
+    path('accounts/google/', account_views.google_start, name='google_start'),
+    path('accounts/google/callback/', account_views.google_callback,
+         name='google_callback'),
     path('accounts/logout/',
          auth_views.LogoutView.as_view(template_name='core/account/signed_out.html'),
          name='logout'),

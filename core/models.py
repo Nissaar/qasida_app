@@ -1195,6 +1195,13 @@ class ReaderProfile(models.Model):
     # current one until the link sent here is followed.
     pending_email = models.EmailField(
         blank=True, help_text="An address change waiting to be confirmed.")
+    # Google's permanent id for the person who signed in to this account with
+    # Google (the `sub` claim). Never the address: that can change on their
+    # side, this cannot. NULL rather than '' so many accounts can have none
+    # under the unique constraint.
+    google_sub = models.CharField(
+        max_length=64, unique=True, null=True, blank=True, default=None, editable=False,
+        help_text="Google's id for the person who signs in to this account with Google.")
 
     @classmethod
     def for_user(cls, user):

@@ -4638,3 +4638,245 @@ class GeminiUsageTest(TestCase):
         self.assertEqual(ok.status_code, 200)
         self.assertEqual(ok.json()['project'], 'qasida')
         self.assertEqual(list(ok.json()['days'].values())[0]['m-a']['out'], 2)
+
+
+GOOGLE = {'GOOGLE_CLIENT_ID': 'cid.apps.googleusercontent.com',
+          'GOOGLE_CLIENT_SECRET': 'secret'}
+
+
+@override_settings(**GOOGLE)
+class GoogleSignInTest(TestCase):
+    """
+    The Google sign-in as a browser sees it. Google itself is never called:
+    only the token exchange is replaced, so everything else - the redirect,
+    the single-use state, the nonce, the account rules - runs for real. The
+    protocol checks have their own Django-free tests in test_google_oidc.
+    """
+
+    def setUp(self):
+        self.address = 'reader@example.com'
+
+    def start(self, **params):
+        """Begin a sign-in; returns the state and nonce Google would be given."""
+        from urllib.parse import parse_qs, urlparse
+        response = self.client.get(reverse('google_start'), params)
+        self.assertEqual(response.status_code, 302)
+        self.assertTrue(response['Location'].startswith('https://accounts.google.com/'))
+        query = parse_qs(urlparse(response['Location']).query)
+        return query['state'][0], query['nonce'][0]
+
+    def claims(self, nonce, **changes):
+        import time
+        claims = {'iss': 'https://accounts.google.com', 'aud': GOOGLE['GOOGLE_CLIENT_ID'],
+                  'exp': time.time() + 300, 'nonce': nonce, 'sub': 'g-1001',
+                  'email': self.address, 'email_verified': True}
+        claims.update(changes)
+        return claims
+
+    def finish(self, state, nonce, **changes):
+        from unittest import mock
+        with mock.patch('core.google_oidc.exchange_code',
+                        return_value=self.claims(nonce, **changes)):
+            return self.client.get(reverse('google_callback'),
+                                   {'state': state, 'code': 'the-code'})
+
+    def sign_in(self, **changes):
+        state, nonce = self.start()
+        return self.finish(state, nonce, **changes)
+
+    def signed_in(self):
+        return '_auth_user_id' in self.client.session
+
+    # -- switched off -------------------------------------------------------
+
+    @override_settings(GOOGLE_CLIENT_ID='', GOOGLE_CLIENT_SECRET='')
+    def test_without_credentials_there_is_no_button_and_no_route(self):
+        self.assertNotContains(self.client.get(reverse('login')), 'Continue with Google')
+        self.assertEqual(self.client.get(reverse('google_start')).status_code, 404)
+        self.assertEqual(self.client.get(reverse('google_callback')).status_code, 404)
+
+    def test_the_button_is_on_both_pages_when_configured(self):
+        self.assertContains(self.client.get(reverse('login')), 'Continue with Google')
+        self.assertContains(self.client.get(reverse('register')), 'Continue with Google')
+
+    # -- new accounts -------------------------------------------------------
+
+    def test_a_new_reader_gets_an_account_with_no_password_and_a_confirmed_address(self):
+        response = self.sign_in()
+        self.assertRedirects(response, reverse('my_library'), fetch_redirect_response=False)
+        self.assertTrue(self.signed_in())
+        user = User.objects.get(email=self.address)
+        self.assertEqual(user.username, 'reader')
+        self.assertFalse(user.has_usable_password())
+        profile = ReaderProfile.objects.get(user=user)
+        self.assertEqual(profile.google_sub, 'g-1001')
+        self.assertTrue(profile.email_verified)
+        self.assertEqual(len(mail.outbox), 0)
+
+    def test_the_username_avoids_one_already_taken_ignoring_case(self):
+        User.objects.create_user('Reader', 'someone-else@example.com', GOOD_PASSWORD)
+        self.sign_in()
+        self.assertEqual(User.objects.get(email=self.address).username, 'reader2')
+
+    def test_the_next_page_is_kept_and_an_outside_one_is_not(self):
+        state, nonce = self.start(next='/my/history/')
+        self.assertRedirects(self.finish(state, nonce), '/my/history/',
+                             fetch_redirect_response=False)
+        self.client.logout()
+        state, nonce = self.start(next='https://evil.example/')
+        self.assertRedirects(self.finish(state, nonce), reverse('my_library'),
+                             fetch_redirect_response=False)
+
+    # -- the same person again, and an existing account ---------------------
+
+    def test_coming_back_signs_into_the_same_account(self):
+        self.sign_in()
+        self.client.logout()
+        self.sign_in()
+        self.assertEqual(User.objects.count(), 1)
+
+    def test_the_account_is_found_by_google_id_even_if_the_address_changed(self):
+        self.sign_in()
+        self.client.logout()
+        self.sign_in(email='new-address@example.com')
+        self.assertEqual(User.objects.count(), 1)
+        self.assertTrue(self.signed_in())
+
+    def test_it_joins_the_account_that_holds_the_confirmed_address(self):
+        existing = User.objects.create_user('older', self.address, GOOD_PASSWORD)
+        qasida = make_qasida()
+        Favourite.objects.create(user=existing, qasida=qasida)
+        self.sign_in()
+        self.assertEqual(User.objects.count(), 1)
+        self.assertEqual(int(self.client.session['_auth_user_id']), existing.pk)
+        self.assertEqual(ReaderProfile.objects.get(user=existing).google_sub, 'g-1001')
+        # Their password still works.
+        self.assertTrue(User.objects.get(pk=existing.pk).check_password(GOOD_PASSWORD))
+
+    def test_an_unconfirmed_address_on_another_account_is_not_joined(self):
+        squatter = User.objects.create_user('squatter', self.address, GOOD_PASSWORD)
+        ReaderProfile.objects.create(user=squatter, email_verified=False)
+        self.sign_in()
+        self.assertEqual(User.objects.count(), 2)
+        self.assertNotEqual(int(self.client.session['_auth_user_id']), squatter.pk)
+        self.assertIsNone(ReaderProfile.objects.get(user=squatter).google_sub)
+
+    def test_an_account_linked_to_a_different_google_id_is_not_handed_over(self):
+        existing = User.objects.create_user('older', self.address, GOOD_PASSWORD)
+        ReaderProfile.objects.create(user=existing, google_sub='someone-else')
+        response = self.sign_in()
+        self.assertRedirects(response, reverse('login'), fetch_redirect_response=False)
+        self.assertFalse(self.signed_in())
+
+    def test_an_address_shared_by_two_accounts_signs_nobody_in(self):
+        User.objects.create_user('one', self.address, GOOD_PASSWORD)
+        User.objects.create_user('two', self.address, GOOD_PASSWORD)
+        self.sign_in()
+        self.assertFalse(self.signed_in())
+        self.assertEqual(User.objects.count(), 2)
+
+    def test_a_switched_off_account_is_refused(self):
+        User.objects.create_user('older', self.address, GOOD_PASSWORD, is_active=False)
+        self.sign_in()
+        self.assertFalse(self.signed_in())
+
+    # -- what must be refused -----------------------------------------------
+
+    def test_a_callback_nobody_started_is_refused(self):
+        from unittest import mock
+        with mock.patch('core.google_oidc.exchange_code') as exchange:
+            response = self.client.get(reverse('google_callback'),
+                                       {'state': 'made-up', 'code': 'x'})
+        exchange.assert_not_called()
+        self.assertRedirects(response, reverse('login'), fetch_redirect_response=False)
+        self.assertFalse(self.signed_in())
+
+    def test_the_wrong_state_is_refused_before_anything_is_sent_to_google(self):
+        from unittest import mock
+        self.start()
+        with mock.patch('core.google_oidc.exchange_code') as exchange:
+            self.client.get(reverse('google_callback'), {'state': 'wrong', 'code': 'x'})
+        exchange.assert_not_called()
+        self.assertFalse(self.signed_in())
+
+    def test_a_callback_cannot_be_replayed(self):
+        state, nonce = self.start()
+        self.finish(state, nonce)
+        self.client.logout()
+        self.finish(state, nonce)
+        self.assertFalse(self.signed_in())
+
+    def test_a_token_for_another_nonce_is_refused(self):
+        state, _nonce = self.start()
+        self.finish(state, 'a-different-attempt')
+        self.assertFalse(self.signed_in())
+        self.assertEqual(User.objects.count(), 0)
+
+    def test_an_address_google_has_not_verified_is_refused(self):
+        self.sign_in(email_verified=False)
+        self.assertFalse(self.signed_in())
+        self.assertEqual(User.objects.count(), 0)
+
+    def test_pressing_cancel_at_google_is_a_quiet_return_to_sign_in(self):
+        state, _nonce = self.start()
+        response = self.client.get(reverse('google_callback'),
+                                   {'state': state, 'error': 'access_denied'})
+        self.assertRedirects(response, reverse('login'), fetch_redirect_response=False)
+        self.assertFalse(self.signed_in())
+
+    def test_google_being_unreachable_is_a_message_not_a_500(self):
+        from unittest import mock
+        from core.google_oidc import GoogleSignInError
+        state, _nonce = self.start()
+        with mock.patch('core.google_oidc.exchange_code',
+                        side_effect=GoogleSignInError('Google could not be reached.')):
+            response = self.client.get(reverse('google_callback'),
+                                       {'state': state, 'code': 'x'}, follow=True)
+        self.assertContains(response, 'Google could not be reached.')
+        self.assertFalse(self.signed_in())
+
+    def test_opening_accounts_this_way_is_held_to_the_hourly_cap(self):
+        from core import account_views
+        for number in range(account_views.REGISTER_LIMIT):
+            self.client.logout()
+            self.sign_in(sub=f'g-{number}', email=f'person{number}@example.com')
+        self.client.logout()
+        self.sign_in(sub='g-over', email='over@example.com')
+        self.assertFalse(self.signed_in())
+        self.assertFalse(User.objects.filter(email='over@example.com').exists())
+
+    # -- accounts without a password ----------------------------------------
+
+    def test_closing_a_google_account_asks_for_the_username_not_a_password(self):
+        self.sign_in()
+        user = User.objects.get(email=self.address)
+        url = reverse('delete_account')
+        self.assertContains(self.client.get(url), 'typing your username')
+        self.client.post(url, {'username': 'someone else'})
+        self.assertTrue(User.objects.filter(pk=user.pk).exists())
+        self.client.post(url, {'username': user.username})
+        self.assertFalse(User.objects.filter(pk=user.pk).exists())
+
+    def test_a_blank_password_never_closes_a_google_account(self):
+        self.sign_in()
+        user = User.objects.get(email=self.address)
+        self.client.post(reverse('delete_account'), {'password': ''})
+        self.assertTrue(User.objects.filter(pk=user.pk).exists())
+
+    def test_settings_does_not_offer_to_change_a_password_that_does_not_exist(self):
+        self.sign_in()
+        page = self.client.get(reverse('account_settings'))
+        self.assertNotContains(page, reverse('password_change'))
+        self.assertContains(page, 'has no password')
+
+    def test_such_an_account_can_ask_for_a_reset_link_to_set_one(self):
+        self.sign_in()
+        self.client.logout()
+        self.client.post(reverse('password_reset'), {'email': self.address})
+        self.assertEqual(len(mail.outbox), 1)
+
+    def test_a_google_account_cannot_be_signed_into_with_an_empty_password(self):
+        self.sign_in()
+        self.client.logout()
+        self.client.post(reverse('login'), {'username': 'reader', 'password': ''})
+        self.assertFalse(self.signed_in())
