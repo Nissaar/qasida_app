@@ -28,6 +28,10 @@ The services use host networking on purpose: under WSL2's mirrored networking mo
 
 Set `GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET` on the web container (steps in [.env.prod.example](.env.prod.example)) and the sign-in and sign-up pages offer "Continue with Google". Without them nothing changes. A Google sign-in joins the account that already holds the same *confirmed* email address, otherwise opens a new one with no password; the protocol is in [core/google_oidc.py](core/google_oidc.py), the account rules in [core/google_signin.py](core/google_signin.py).
 
+### Error reporting (optional)
+
+Set `SENTRY_DSN` (Sentry cloud, free plan) and unhandled errors in the web, worker and beat processes are reported, tagged with the environment and the image's git commit; unset it and nothing is imported or sent. The SDK is configured not to collect users, cookies, headers, request bodies, query strings, task arguments or local variables, and tracing is off (`SENTRY_TRACES_SAMPLE_RATE=0`). Check the connection with `python manage.py sentry_test`. Details: [qasida_app/observability.py](qasida_app/observability.py), settings in [.env.prod.example](.env.prod.example).
+
 ## Tests
 
 ```sh
@@ -38,7 +42,7 @@ Both run in CI ([.github/workflows/tests.yml](.github/workflows/tests.yml)); a t
 
 ## Management commands
 
-`ensure_sources`, `find_duplicates`, `detect_collections`, `ocr_scans`, `repair_arabic`, `reflow_lyrics`, `tidy_lyrics`, `tidy_verse_markers`, `split_translations`, `translate_missing`, `backfill_search`: run with `python manage.py <name> --help`.
+`ensure_sources`, `find_duplicates`, `detect_collections`, `ocr_scans`, `repair_arabic`, `reflow_lyrics`, `tidy_lyrics`, `tidy_verse_markers`, `split_translations`, `translate_missing`, `backfill_search`, `sentry_test`: run with `python manage.py <name> --help`.
 
 ## Layout
 
