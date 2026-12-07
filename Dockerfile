@@ -126,4 +126,9 @@ COPY --from=opus-mt /models /opt/translation-models
 COPY --chown=app:app . /app/
 RUN mkdir -p /app/media /app/staticfiles /app/beat && chown app:app /app /app/media /app/staticfiles /app/beat
 
+# The commit this image was built from, as the release tag on Sentry events
+# (image.yml passes it; empty for local builds). Last, so it never costs a rebuild.
+ARG GIT_SHA=
+ENV SENTRY_RELEASE=${GIT_SHA}
+
 USER app
