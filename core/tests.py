@@ -3456,6 +3456,14 @@ class MultiscriptCrawlTest(TestCase):
         self.assertEqual(stats['not_verse'], 1)
         self.assertFalse(Qasida.objects.exists())
 
+    def test_hadaiq_e_bakhshish_is_verse_though_its_name_has_no_form_word(self):
+        from .tasks import MULTISCRIPT_FORM_RE
+        stats = self.import_post(labels=['HADAIQ-E-BAKHSHISH'])
+        self.assertEqual(stats['saved'], 1)
+        self.assertEqual(stats['not_verse'], 0)
+        self.assertTrue(MULTISCRIPT_FORM_RE.search('Hadaik-e-Bakhshish'))
+        self.assertFalse(MULTISCRIPT_FORM_RE.search('Daily Dua'))
+
     def test_the_platform_is_read_off_the_home_page(self):
         from unittest import mock
         from . import tasks
