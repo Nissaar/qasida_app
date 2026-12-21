@@ -1510,8 +1510,11 @@ def scrape_wordpress_api(website, limit=None):
 
 # The kinds of work these sites file under that belong in the library. Other
 # categories exist on them - duas, prayer times - and are not verse.
+# "Hadaiq-e-Bakhshish" is Ala Hazrat's collection of naats: verse, though no
+# form word is in its name (naatenabi.com files ~90 posts under it).
 MULTISCRIPT_FORM_RE = re.compile(
-    r'\b(naat|na.?at|manqabat|manqbat|hamd|salam|salaam|kalam|kalaam|nasheed|qasida|qaseeda|marsiya|noha)\b', re.I)
+    r'\b(naat|na.?at|manqabat|manqbat|hamd|salam|salaam|kalam|kalaam|nasheed|qasida|qaseeda|marsiya|noha)\b'
+    r'|\bhada[iy][qk]\W*e\W*bakhshish\b', re.I)
 # Category names mapped onto the library's own form tags.
 MULTISCRIPT_FORM_TAGS = {'naat': 'naat', 'manqabat': 'manqabat', 'manqbat': 'manqabat',
                          'hamd': 'hamd', 'nasheed': 'nasheed', 'salam': 'durood-o-salam',
@@ -1607,7 +1610,7 @@ def _import_multiscript_post(website, post, known, source_tag, stats):
     tags = ['urdu', source_tag]
     for label in post['labels']:
         found = MULTISCRIPT_FORM_RE.search(label)
-        if found and found.group(1).lower() in MULTISCRIPT_FORM_TAGS:
+        if found and (found.group(1) or '').lower() in MULTISCRIPT_FORM_TAGS:
             tags.append(MULTISCRIPT_FORM_TAGS[found.group(1).lower()])
     if roman:
         tags.append('transliterated')
