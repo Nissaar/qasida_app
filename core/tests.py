@@ -4890,9 +4890,10 @@ class GoogleSignInTest(TestCase):
         self.assertFalse(self.signed_in())
 
 
-class CloudflareGemmaFallbackTest(SimpleTestCase):
+class CloudflareGemmaFallbackTest(TestCase):
     @override_settings(GEMINI_API_KEY='fake-gem', GEMINI_MODELS='gemini-3.5-flash-lite', CF_ACCOUNT_ID='acc123', CF_AI_TOKEN='tok123')
     def test_gemini_stays_primary_and_falls_back_to_cloudflare_gemma4(self):
+        from unittest import mock
         from core import gemini
         self.assertEqual(gemini.models(), ['gemini-3.5-flash-lite', '@cf/google/gemma-4-26b-a4b-it'])
 
