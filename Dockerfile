@@ -41,7 +41,7 @@ WORKDIR /app
 # Tesseract with the Arabic language pack: several source PDFs position glyphs
 # individually with kashida padding, which shatters text-layer extraction, so
 # those pages are rasterised and read with OCR instead.
-RUN apt-get update && apt-get install -y --no-install-recommends \
+RUN apt-get update && apt-get upgrade -y && apt-get install -y --no-install-recommends \
         tesseract-ocr \
         tesseract-ocr-ara \
         tesseract-ocr-urd \
@@ -61,7 +61,8 @@ COPY requirements.txt /app/
 #
 # Pinned, because an unpinned torch is a few hundred megabytes that silently
 # changes under every rebuild.
-RUN pip install --no-cache-dir torch==2.14.0 --index-url https://download.pytorch.org/whl/cpu \
+RUN pip install --no-cache-dir --upgrade "setuptools>=84.2.1" "wheel>=0.48.0" "jaraco.context>=6.1.2" \
+    && pip install --no-cache-dir torch==2.14.0 --index-url https://download.pytorch.org/whl/cpu \
     && pip install --no-cache-dir -r requirements.txt
 
 # The unprivileged account everything runs as. The workers feed crawled HTML,
