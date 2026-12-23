@@ -26,6 +26,8 @@ import urllib.request
 logger = logging.getLogger(__name__)
 
 ENDPOINT = 'https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent'
+CF_ENDPOINT = 'https://api.cloudflare.com/client/v4/accounts/{account_id}/ai/v1/chat/completions'
+CF_MODEL = '@cf/google/gemma-4-26b-a4b-it'
 DEFAULT_MODEL = 'gemini-3.5-flash-lite'
 DEFAULT_TIMEOUT = 90
 DEFAULT_MAX_CHARS = 6000
@@ -76,16 +78,42 @@ def api_key():
     return str(_setting('GEMINI_API_KEY', '') or '').strip()
 
 
+def cf_config():
+    """-> (url, token) when Cloudflare Workers AI (CF_ACCOUNT_ID + CF_AI_TOKEN) is configured, else ('', '')."""
+    acc = str(_setting('CF_ACCOUNT_ID', '') or '').strip()
+    tok = str(_setting('CF_AI_TOKEN', '') or '').strip()
+    if acc and tok:
+        return CF_ENDPOINT.format(account_id=acc), tok
+    return '', ''
+
+
+def cf_enabled():
+    url, tok = cf_config()
+    return bool(url and tok)
+
+
+def cf_model():
+    return str(_setting('CF_AI_MODEL', CF_MODEL) or CF_MODEL).strip() or CF_MODEL
+
+
+def is_cf_model(model):
+    return str(model or '').strip().startswith(('@cf/', '@hf/'))
+
+
 def enabled():
-    return bool(api_key())
+    return bool(api_key() or cf_enabled())
 
 
 def models():
-    """The models the site may use, in order of preference. GEMINI_MODELS is a comma list; GEMINI_MODEL (one name) still works."""
+    """The models the site may use, in order of preference. Gemini models stay primary; Cloudflare Gemma 4 is appended as fallback when configured."""
     listed = str(_setting('GEMINI_MODELS', '') or '').replace(';', ',').split(',')
     names = [m.strip() for m in listed if m.strip()]
     if not names:
         names = [str(_setting('GEMINI_MODEL', DEFAULT_MODEL) or DEFAULT_MODEL).strip()]
+    if cf_enabled():
+        cm = cf_model()
+        if cm not in names:
+            names.append(cm)
     return list(dict.fromkeys(names))
 
 
@@ -94,7 +122,8 @@ def model_name():
 
 
 def engine_label(model=None):
-    return f'Gemini ({model or model_name()})'
+    m = model or model_name()
+    return f'Cloudflare AI ({m})' if is_cf_model(m) else f'Gemini ({m})'
 
 
 def _chain(model):
@@ -170,8 +199,62 @@ def _request(payload, model, key, timeout):
     raise GeminiFailed(last)
 
 
+def _request_cf(payload, model, url, token, timeout):
+    req = urllib.request.Request(url, data=json.dumps(payload).encode(), method='POST',
+                                 headers={'Content-Type': 'application/json', 'Authorization': 'Bearer ' + token, 'User-Agent': 'qasida-library/1.0'})
+    last = 'no answer'
+    for attempt in range(1, MAX_ATTEMPTS + 1):
+        try:
+            with urllib.request.urlopen(req, timeout=timeout) as response:
+                return json.loads(response.read().decode('utf-8'))
+        except urllib.error.HTTPError as error:
+            body = ''
+            try: body = error.read().decode('utf-8', 'replace')[:300]
+            except Exception: pass
+            last = f'HTTP {error.code}' + (f': {_clean(body, token)}' if body else '')
+            if error.code not in RETRY_STATUS or attempt == MAX_ATTEMPTS:
+                break
+        except (urllib.error.URLError, TimeoutError, OSError) as error:
+            last = f'{type(error).__name__}'
+            if attempt == MAX_ATTEMPTS:
+                break
+        time.sleep(min(2 ** attempt, 8))
+    raise GeminiFailed(last)
+
+
+def _generate_cf(messages, model, timeout, temperature=0.2):
+    """One Cloudflare Workers AI OpenAI-compatible request -> parsed JSON dict (records token usage under model)."""
+    url, token = cf_config()
+    if not url or not token:
+        raise GeminiFailed('CF_ACCOUNT_ID / CF_AI_TOKEN not set')
+    payload = {'model': model, 'messages': messages, 'temperature': temperature, 'response_format': {'type': 'json_object'}}
+    data = _request_cf(payload, model, url, token, timeout)
+    if isinstance(data, dict) and isinstance(data.get('result'), dict) and 'choices' not in data:
+        data = data['result']
+    try:
+        um = data.get('usage') or {}
+        record_usage(model, int(um.get('prompt_tokens') or 0), int(um.get('completion_tokens') or 0))
+    except Exception:
+        logger.warning('Could not record Cloudflare AI usage', exc_info=True)
+    choices = data.get('choices') or []
+    if not choices:
+        raise GeminiFailed('no choices in the Cloudflare AI answer')
+    text = str(((choices[0].get('message') or {}).get('content')) or '').strip()
+    if text.startswith('```'):
+        text = re.sub(r'^```(?:json)?\s*|\s*```$', '', text, flags=re.S).strip()
+    try:
+        out = json.loads(text)
+    except (ValueError, TypeError):
+        raise GeminiFailed('the Cloudflare AI answer was not valid JSON')
+    if not isinstance(out, dict):
+        raise GeminiFailed('the Cloudflare AI answer was not a JSON object')
+    return out
+
+
 def _generate(payload, model, key, timeout):
     """One request, with its token use put on the books (best effort: counting never breaks a translation)."""
+    if not key:
+        raise GeminiFailed('GEMINI_API_KEY is not set')
     data = _request(payload, model, key, timeout)
     try:
         meta = data.get('usageMetadata') or {}
@@ -216,9 +299,13 @@ def _one(chunk, want_translation, want_transliteration, model, key, timeout):
     asked = []
     if want_translation: asked.append('the English translation')
     if want_transliteration: asked.append('the Latin-letter transliteration')
+    user_text = f"Give {' and '.join(asked)}.\n<<<\n{chunk}\n>>>"
+    if is_cf_model(model):
+        out = _generate_cf([{'role': 'system', 'content': INSTRUCTIONS}, {'role': 'user', 'content': user_text}], model, timeout, temperature=0.2)
+        return {k: str(out.get(k) or '').strip() for k in ('language', 'translation', 'transliteration')}
     payload = {
         'systemInstruction': {'parts': [{'text': INSTRUCTIONS}]},
-        'contents': [{'role': 'user', 'parts': [{'text': f"Give {' and '.join(asked)}.\n<<<\n{chunk}\n>>>"}]}],
+        'contents': [{'role': 'user', 'parts': [{'text': user_text}]}],
         'generationConfig': {'temperature': 0.2, 'responseMimeType': 'application/json', 'responseSchema': SCHEMA, **_thinking(model)},
     }
     out = _parse(_generate(payload, model, key, timeout))
@@ -253,7 +340,7 @@ def process(text, want_translation=True, want_transliteration=True, model=None):
     caller falls back to its own engines or tells the editor).
     """
     key = api_key()
-    if not key:
+    if not key and not cf_enabled():
         raise GeminiFailed('GEMINI_API_KEY is not set')
     if not (text or '').strip() or not (want_translation or want_transliteration):
         return {'language': '', 'translation': '', 'transliteration': '', 'engine': engine_label(model)}
@@ -286,9 +373,13 @@ SCRIPT_SCHEMA = {'type': 'OBJECT', 'properties': {'text': {'type': 'STRING'}}, '
 
 
 def _one_script(chunk, language, model, key, timeout):
+    user_text = f"Language: {language}. Write it in the original script.\n<<<\n{chunk}\n>>>"
+    if is_cf_model(model):
+        out = _generate_cf([{'role': 'system', 'content': SCRIPT_INSTRUCTIONS}, {'role': 'user', 'content': user_text}], model, timeout, temperature=0.2)
+        return str(out.get('text') or '').strip()
     payload = {
         'systemInstruction': {'parts': [{'text': SCRIPT_INSTRUCTIONS}]},
-        'contents': [{'role': 'user', 'parts': [{'text': f"Language: {language}. Write it in the original script.\n<<<\n{chunk}\n>>>"}]}],
+        'contents': [{'role': 'user', 'parts': [{'text': user_text}]}],
         'generationConfig': {'temperature': 0.2, 'responseMimeType': 'application/json', 'responseSchema': SCRIPT_SCHEMA, **_thinking(model)},
     }
     out = _parse(_generate(payload, model, key, timeout))
@@ -303,7 +394,7 @@ def to_script(text, language, model=None):
     Raises GeminiFailed like process().
     """
     key = api_key()
-    if not key:
+    if not key and not cf_enabled():
         raise GeminiFailed('GEMINI_API_KEY is not set')
     language = (language or '').strip()
     if not language:
@@ -343,10 +434,21 @@ def _one_page(data, mime, language, model, key, timeout):
     import base64
 
     hint = f"The poem is in {language}. " if language else ''
+    b64 = base64.b64encode(data).decode('ascii')
+    if is_cf_model(model):
+        msgs = [
+            {'role': 'system', 'content': OCR_INSTRUCTIONS},
+            {'role': 'user', 'content': [
+                {'type': 'image_url', 'image_url': {'url': f'data:{mime};base64,{b64}'}},
+                {'type': 'text', 'text': f'{hint}Transcribe this page.'},
+            ]},
+        ]
+        out = _generate_cf(msgs, model, timeout, temperature=0)
+        return str(out.get('text') or '').strip()
     payload = {
         'systemInstruction': {'parts': [{'text': OCR_INSTRUCTIONS}]},
         'contents': [{'role': 'user', 'parts': [
-            {'inlineData': {'mimeType': mime, 'data': base64.b64encode(data).decode('ascii')}},
+            {'inlineData': {'mimeType': mime, 'data': b64}},
             {'text': f"{hint}Transcribe this page."},
         ]}],
         'generationConfig': {'temperature': 0, 'responseMimeType': 'application/json', 'responseSchema': SCRIPT_SCHEMA, **_thinking(model)},
@@ -364,7 +466,7 @@ def ocr(pages, language='', model=None):
     Only run when an editor asks for it. Raises GeminiFailed like process(); a page with nothing legible is not a failure.
     """
     key = api_key()
-    if not key:
+    if not key and not cf_enabled():
         raise GeminiFailed('GEMINI_API_KEY is not set')
     for mime, _ in pages:
         if mime not in OCR_MIME_TYPES:
