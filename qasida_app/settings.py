@@ -94,6 +94,10 @@ SECURE_REFERRER_POLICY = os.environ.get(
 # Cookies only over HTTPS once a proxy terminates TLS for us.
 SESSION_COOKIE_SECURE = os.environ.get("DJANGO_SECURE_COOKIES", "") == "True"
 CSRF_COOKIE_SECURE = SESSION_COOKIE_SECURE
+CSRF_COOKIE_HTTPONLY = True
+if SESSION_COOKIE_SECURE:
+    SECURE_HSTS_SECONDS = 31536000
+    SECURE_HSTS_INCLUDE_SUBDOMAINS = True
 
 
 # Application definition
