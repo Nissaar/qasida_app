@@ -55,6 +55,7 @@ urlpatterns = [
     path('qasida/<slug:slug>/download/', views.qasida_download, name='qasida_download'),
     path('qasida/<slug:slug>/favourite/', account_views.toggle_favourite, name='toggle_favourite'),
     path('suggestions/', views.suggestion_inbox, name='suggestion_inbox'),
+    path('suggestions/cleanup/', views.suggestion_cleanup, name='suggestion_cleanup'),
 
     # The pages that are about the library rather than about a work in it.
     path('about/', views.about, name='about'),

@@ -212,6 +212,8 @@ GEMINI_MODEL = os.environ.get("GEMINI_MODEL", "gemini-3.5-flash-lite").strip() o
 GEMINI_MODELS = os.environ.get("GEMINI_MODELS", "").strip()
 # ChatOps reads the Gemini usage (per day and model) at /gemini-usage/ with this token as a Bearer header. Empty = the endpoint is off (404).
 GEMINI_USAGE_TOKEN = os.environ.get("GEMINI_USAGE_TOKEN", "").strip()
+# Lets an automated security scan clear unreviewed ZAP spider suggestions at POST /suggestions/cleanup/ with a Bearer token. Empty = off (404).
+SCAN_CLEANUP_TOKEN = os.environ.get("SCAN_CLEANUP_TOKEN", "").strip()
 GEMINI_TIMEOUT = int(os.environ.get("GEMINI_TIMEOUT", "90") or 90)
 GEMINI_MAX_CHARS = int(os.environ.get("GEMINI_MAX_CHARS", "6000") or 6000)
 

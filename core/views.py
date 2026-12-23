@@ -5,8 +5,10 @@ from django.contrib.auth.decorators import login_required
 from django.core.paginator import Paginator
 from django.db.models import Count, Q
 from django.db.models.functions import Coalesce, Length
-from django.http import Http404, HttpResponse, HttpResponseBadRequest, JsonResponse
+from django.http import (Http404, HttpResponse, HttpResponseBadRequest,
+                         HttpResponseNotAllowed, JsonResponse)
 from django.shortcuts import get_object_or_404, redirect, render
+from django.views.decorators.csrf import csrf_exempt
 
 from . import notify, throttle
 from .forms import (ContactForm, QasidaForm, QasidaRequestForm,
@@ -931,5 +933,31 @@ def gemini_usage(request):
     if not sent or not hmac.compare_digest(sent.encode(), token.encode()):
         return JsonResponse({'error': 'unauthorised'}, status=401)
     response = JsonResponse({'project': 'qasida', 'days': gemini.usage_report()})
+    response['Cache-Control'] = 'no-store'
+    return response
+
+
+@csrf_exempt
+def suggestion_cleanup(request):
+    """Remove unreviewed anonymous suggestions submitted by OWASP ZAP (zaproxy@example.com).
+
+    Requires SCAN_CLEANUP_TOKEN as a Bearer token; off (404) without one.
+    """
+    import hmac
+
+    token = (getattr(settings, 'SCAN_CLEANUP_TOKEN', '') or '').strip()
+    if not token:
+        raise Http404
+    if request.method != 'POST':
+        return HttpResponseNotAllowed(['POST'])
+    sent = request.headers.get('Authorization', '').removeprefix('Bearer ').strip()
+    if not sent or not hmac.compare_digest(sent.encode(), token.encode()):
+        return JsonResponse({'error': 'unauthorised'}, status=401)
+    deleted, _ = Suggestion.objects.filter(
+        is_reviewed=False,
+        user__isnull=True,
+        email__iexact='zaproxy@example.com',
+    ).delete()
+    response = JsonResponse({'deleted': deleted})
     response['Cache-Control'] = 'no-store'
     return response

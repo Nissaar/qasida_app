@@ -4917,3 +4917,39 @@ class CloudflareGemmaFallbackTest(TestCase):
         self.assertIn("object-src 'none'", resp['Content-Security-Policy'])
         self.assertIn("frame-ancestors 'none'", resp['Content-Security-Policy'])
         self.assertIn('Permissions-Policy', resp)
+
+
+class SuggestionCleanupTest(TestCase):
+    def setUp(self):
+        self.url = reverse('suggestion_cleanup')
+        self.qasida = Qasida.objects.create(title='Test Qasida', lyrics='Line 1')
+
+    def test_off_without_token(self):
+        with override_settings(SCAN_CLEANUP_TOKEN=''):
+            self.assertEqual(self.client.post(self.url).status_code, 404)
+            self.assertEqual(self.client.get(self.url).status_code, 404)
+
+    def test_requires_post_and_valid_bearer_token(self):
+        with override_settings(SCAN_CLEANUP_TOKEN='scan-tok'):
+            self.assertEqual(self.client.get(self.url, HTTP_AUTHORIZATION='Bearer scan-tok').status_code, 405)
+            self.assertEqual(self.client.post(self.url).status_code, 401)
+            self.assertEqual(self.client.post(self.url, HTTP_AUTHORIZATION='Bearer wrong').status_code, 401)
+
+    def test_deletes_only_unreviewed_anonymous_zap_suggestions(self):
+        user = User.objects.create_user(username='reader', email='zaproxy@example.com', password='pw')
+        Suggestion.objects.create(qasida=self.qasida, email='zaproxy@example.com', suggested_tags='ZAP')
+        Suggestion.objects.create(qasida=self.qasida, email='ZAPROXY@EXAMPLE.COM', suggested_tags='ZAP')
+        keep_real = Suggestion.objects.create(qasida=self.qasida, email='reader@real.org', suggested_tags='naat')
+        keep_reviewed = Suggestion.objects.create(
+            qasida=self.qasida, email='zaproxy@example.com', suggested_tags='ZAP', is_reviewed=True)
+        keep_signed_in = Suggestion.objects.create(
+            qasida=self.qasida, user=user, email='zaproxy@example.com', suggested_tags='ZAP')
+
+        with override_settings(SCAN_CLEANUP_TOKEN='scan-tok'):
+            resp = self.client.post(self.url, HTTP_AUTHORIZATION='Bearer scan-tok')
+
+        self.assertEqual(resp.status_code, 200)
+        self.assertEqual(resp['Cache-Control'], 'no-store')
+        self.assertEqual(resp.json(), {'deleted': 2})
+        remaining = set(Suggestion.objects.values_list('pk', flat=True))
+        self.assertEqual(remaining, {keep_real.pk, keep_reviewed.pk, keep_signed_in.pk})
