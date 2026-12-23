@@ -4910,3 +4910,10 @@ class CloudflareGemmaFallbackTest(TestCase):
         self.assertEqual(out['transliteration'], 'Salam')
         self.assertEqual(out['engine'], 'Cloudflare AI (@cf/google/gemma-4-26b-a4b-it)')
         rec.assert_called_once_with('@cf/google/gemma-4-26b-a4b-it', 12, 6)
+
+    def test_security_headers_middleware_sets_csp_and_permissions_policy(self):
+        resp = self.client.get('/')
+        self.assertIn('Content-Security-Policy', resp)
+        self.assertIn("object-src 'none'", resp['Content-Security-Policy'])
+        self.assertIn("frame-ancestors 'none'", resp['Content-Security-Policy'])
+        self.assertIn('Permissions-Policy', resp)
