@@ -4888,3 +4888,24 @@ class GoogleSignInTest(TestCase):
         self.client.logout()
         self.client.post(reverse('login'), {'username': 'reader', 'password': ''})
         self.assertFalse(self.signed_in())
+
+
+class CloudflareGemmaFallbackTest(SimpleTestCase):
+    @override_settings(GEMINI_API_KEY='fake-gem', GEMINI_MODELS='gemini-3.5-flash-lite', CF_ACCOUNT_ID='acc123', CF_AI_TOKEN='tok123')
+    def test_gemini_stays_primary_and_falls_back_to_cloudflare_gemma4(self):
+        from core import gemini
+        self.assertEqual(gemini.models(), ['gemini-3.5-flash-lite', '@cf/google/gemma-4-26b-a4b-it'])
+
+        def fake_cf(payload, model, url, token, timeout):
+            self.assertEqual(model, '@cf/google/gemma-4-26b-a4b-it')
+            return {'choices': [{'message': {'content': '{"language":"Urdu","translation":"Peace","transliteration":"Salam"}'}}],
+                    'usage': {'prompt_tokens': 12, 'completion_tokens': 6}}
+
+        with mock.patch.object(gemini, '_request', side_effect=gemini.GeminiFailed('HTTP 429')), \
+             mock.patch.object(gemini, '_request_cf', side_effect=fake_cf), \
+             mock.patch.object(gemini, 'record_usage') as rec:
+            out = gemini.process('سلام')
+        self.assertEqual(out['translation'], 'Peace')
+        self.assertEqual(out['transliteration'], 'Salam')
+        self.assertEqual(out['engine'], 'Cloudflare AI (@cf/google/gemma-4-26b-a4b-it)')
+        rec.assert_called_once_with('@cf/google/gemma-4-26b-a4b-it', 12, 6)
