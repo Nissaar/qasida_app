@@ -3749,7 +3749,7 @@ class PageDetailFixTest(TestCase):
     def test_a_work_without_a_scan_is_shared_with_the_icon(self):
         work = make_qasida(title='Plain')
         response = self.client.get(work.get_absolute_url())
-        self.assertRegex(response.content.decode(), r'og:image" content="[^"]*icon-192\.png"')
+        self.assertRegex(response.content.decode(), r'og:image" content="[^"]*og\.png"')
 
     def test_the_find_panel_keeps_the_other_filters_search_and_order(self):
         editor = User.objects.create_user('editor', 'e@example.com', GOOD_PASSWORD,
