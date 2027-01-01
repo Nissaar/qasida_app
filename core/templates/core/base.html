@@ -49,8 +49,8 @@
     <meta property="og:title" content="{% block og_title %}Qasida Library{% endblock %}">
     <meta property="og:description" content="{% block og_description %}Naats, qasidas, madih and manqabat in Arabic and Urdu.{% endblock %}">
     <meta property="og:url" content="{{ request.scheme }}://{{ request.get_host }}{{ request.path }}">
-    <meta property="og:image" content="{% block og_image %}{{ request.scheme }}://{{ request.get_host }}{% static 'core/img/icon-192.png' %}{% endblock %}">
-    <meta name="twitter:card" content="summary">
+    <meta property="og:image" content="{% block og_image %}{{ request.scheme }}://{{ request.get_host }}{% static 'core/img/og.png' %}{% endblock %}">
+    <meta name="twitter:card" content="summary_large_image">
 
     <link rel="manifest" href="{% url 'manifest' %}">
     <meta name="theme-color" content="#065f46" media="(prefers-color-scheme: light)">
@@ -59,7 +59,8 @@
     <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
     <meta name="apple-mobile-web-app-title" content="Qasida">
     <link rel="apple-touch-icon" href="{% static 'core/img/apple-touch-icon.png' %}">
-    <link rel="icon" href="{% static 'core/img/favicon-32.png' %}" sizes="32x32">
+    <link rel="icon" href="{% static 'core/img/icon-192.png' %}" sizes="192x192" type="image/png">
+    <link rel="icon" href="{% static 'core/img/favicon-32.png' %}" sizes="32x32" type="image/png">
 
     <!-- Resolve the theme before first paint, otherwise dark users see a white flash. -->
     <script>

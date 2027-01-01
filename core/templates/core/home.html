@@ -1,6 +1,22 @@
 {% extends 'core/base.html' %}
 
 {% block content %}
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@type": "WebSite",
+  "name": "Qasida Library",
+  "alternateName": "مكتبة القصائد",
+  "url": "{{ request.scheme }}://{{ request.get_host }}/",
+  "description": "Free searchable library of naats, qasidas, madih and manqabat in Arabic and Urdu, with transliterations and translations.",
+  "inLanguage": ["en", "ar", "ur"],
+  "potentialAction": {
+    "@type": "SearchAction",
+    "target": "{{ request.scheme }}://{{ request.get_host }}/search/?q={search_term_string}",
+    "query-input": "required name=search_term_string"
+  }
+}
+</script>
 <section class="text-center pt-10 pb-12">
     <h1 class="font-display text-4xl sm:text-5xl leading-tight text-stone-800 dark:text-stone-100">
         Discover naats, qasidas<br class="hidden sm:block">

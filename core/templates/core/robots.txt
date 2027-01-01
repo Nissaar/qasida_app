@@ -40,4 +40,35 @@ Disallow: /browse/?*tag=
 Disallow: /browse/?*author=
 Disallow: /browse/?*dedication=
 
+# AI search and retrieval crawlers follow the same public rules.
+User-agent: GPTBot
+User-agent: OAI-SearchBot
+User-agent: ChatGPT-User
+User-agent: ClaudeBot
+User-agent: Claude-SearchBot
+User-agent: PerplexityBot
+User-agent: Google-Extended
+Allow: /
+Disallow: /admin/
+Disallow: /accounts/
+Disallow: /my/
+Disallow: /suggestions/
+Disallow: /contributions/
+Disallow: /contribute/request/
+Disallow: /contribute/submit/
+Disallow: /search/
+Disallow: /random/
+Disallow: /*/edit/
+Disallow: /*/download/
+Disallow: /lyrics/?*q=
+Disallow: /lyrics/?*lang=
+Disallow: /lyrics/?*tag=
+Disallow: /lyrics/?*author=
+Disallow: /lyrics/?*dedication=
+Disallow: /browse/?*q=
+Disallow: /browse/?*lang=
+Disallow: /browse/?*tag=
+Disallow: /browse/?*author=
+Disallow: /browse/?*dedication=
+
 Sitemap: {{ request.scheme }}://{{ request.get_host }}/sitemap.xml

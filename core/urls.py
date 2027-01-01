@@ -24,6 +24,8 @@ urlpatterns = [
          name='django.contrib.sitemaps.views.sitemap'),
     path('robots.txt', TemplateView.as_view(
         template_name='core/robots.txt', content_type='text/plain'), name='robots'),
+    path('llms.txt', TemplateView.as_view(
+        template_name='core/llms.txt', content_type='text/plain; charset=utf-8'), name='llms'),
     path('lyrics/', views.lyrics, name='lyrics'),
     # The listing was served here first, so the address is already indexed and
     # shared. It stays working as a permanent redirect rather than being served

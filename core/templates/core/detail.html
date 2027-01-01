@@ -42,6 +42,17 @@ serving it on a page a reader chose to open.
   "publisher": {"@type": "Organization", "name": "Qasida Library"}
 }
 </script>
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@type": "BreadcrumbList",
+  "itemListElement": [
+    {"@type": "ListItem", "position": 1, "name": "Qasida Library", "item": "{{ request.scheme }}://{{ request.get_host }}/"},
+    {"@type": "ListItem", "position": 2, "name": "Lyrics", "item": "{{ request.scheme }}://{{ request.get_host }}{% url 'lyrics' %}"},
+    {"@type": "ListItem", "position": 3, "name": "{{ qasida.title|default:'Untitled qasida'|escapejs }}", "item": "{{ request.scheme }}://{{ request.get_host }}{{ qasida.get_absolute_url }}"}
+  ]
+}
+</script>
 {# Only a template that extends another may set variables inside its blocks. #}
 {% reader_profile as profile %}
 {% is_favourited qasida as saved %}

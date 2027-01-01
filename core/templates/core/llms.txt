@@ -1,0 +1,16 @@
+# Qasida Library (مكتبة القصائد)
+
+> Free, searchable online library of naats, qasidas, madih, and manqabat in Arabic and Urdu, with transliterations, translations, and offline reading support.
+
+Qasida Library preserves and organizes devotional poetry in Arabic and Urdu. Readers can search by title, opening line, poet, dedication, or collection, read originals alongside transliterations and translations where available, and install the site for offline reading.
+
+## Main Sections
+
+- [Home]({{ request.scheme }}://{{ request.get_host }}/): Search and explore the Qasida Library.
+- [All Lyrics]({{ request.scheme }}://{{ request.get_host }}/lyrics/): Complete browsable index of approved qasidas, naats, madih, and manqabat.
+- [Poets]({{ request.scheme }}://{{ request.get_host }}/poets/): Browse works by poet/author.
+- [In Praise Of (Dedications)]({{ request.scheme }}://{{ request.get_host }}/dedications/): Browse works by who they praise.
+- [Collections]({{ request.scheme }}://{{ request.get_host }}/collections/): Curated multi-part collections and volumes.
+- [Categories]({{ request.scheme }}://{{ request.get_host }}/categories/): Browse by devotional category and tag.
+- [About]({{ request.scheme }}://{{ request.get_host }}/about/): Background and curation standards of the library.
+- [Contribute]({{ request.scheme }}://{{ request.get_host }}/contribute/): Request a qasida or submit lyrics and corrections.
